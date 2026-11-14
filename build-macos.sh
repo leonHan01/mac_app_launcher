@@ -15,13 +15,16 @@ rm -rf "$APP_BUNDLE" "$DMG_ROOT"
 mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources" "$DMG_ROOT"
 
 "$ROOT_DIR/scripts/check-lifecycle.sh"
+"$ROOT_DIR/scripts/check-launcher-logic.sh"
 
 CLANG_MODULE_CACHE_PATH="$BUILD_DIR/module-cache" clang \
   -fobjc-arc \
+  -Os -Wall -Wextra -arch arm64 \
   -mmacosx-version-min=13.0 \
   "$ROOT_DIR/native/LauncherApp.m" \
   -framework Cocoa \
   -framework QuartzCore \
+  -framework Accelerate -framework ImageIO -framework CoreServices \
   -o "$CONTENTS_DIR/MacOS/MacLauncher"
 
 ditto "$ROOT_DIR/native/Info.plist" "$CONTENTS_DIR/Info.plist"
