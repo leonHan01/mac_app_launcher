@@ -41,6 +41,57 @@ static LauncherApplication *Application(NSString *name) {
 @implementation CollectionSelectionStub
 @end
 
+@interface ClickFeedbackStub : NSObject
+@property NSUInteger animationCount;
+@end
+@implementation ClickFeedbackStub
+- (id)itemView { return self; }
+- (void)animateClick { self.animationCount += 1; }
+@end
+
+@interface ClickCollectionStub : CollectionSelectionStub
+@property (strong) ClickFeedbackStub *item;
+@property NSInteger clickedIndex;
+@end
+@implementation ClickCollectionStub
+- (NSIndexPath *)indexPathForItemAtPoint:(NSPoint)point {
+    (void)point;
+    return [NSIndexPath indexPathForItem:self.clickedIndex inSection:0];
+}
+- (id)itemAtIndexPath:(NSIndexPath *)indexPath {
+    (void)indexPath;
+    return self.item;
+}
+@end
+
+@interface ClickRecognizerStub : NSObject
+@property (strong) ClickCollectionStub *view;
+@end
+@implementation ClickRecognizerStub
+- (NSPoint)locationInView:(NSView *)view {
+    (void)view;
+    return NSZeroPoint;
+}
+@end
+
+@interface SettingsBackdropStub : NSObject
+@property (getter=isHidden) BOOL hidden;
+@end
+@implementation SettingsBackdropStub
+@end
+
+@interface ScrollEventStub : NSObject
+@property CGFloat scrollingDeltaX;
+@property CGFloat scrollingDeltaY;
+@property NSEventPhase phase;
+@property NSEventPhase momentumPhase;
+@property NSTimeInterval timestamp;
+@property (getter=hasPreciseScrollingDeltas) BOOL precise;
+@property (strong) NSWindow *window;
+@end
+@implementation ScrollEventStub
+@end
+
 @interface PageReloadStub : NSObject
 @property (copy) NSArray<LauncherApplication *> *applications;
 @property (copy) NSSet<NSIndexPath *> *selectionIndexPaths;
@@ -98,12 +149,13 @@ static LauncherApplication *Application(NSString *name) {
 @interface IconBatchProbe : AppDelegate
 @property NSUInteger readCount;
 @property NSUInteger refreshCount;
+@property NSUInteger lastReadPixelSize;
 @property (strong) NSImage *fixtureIcon;
 @end
 @implementation IconBatchProbe
 - (NSImage *)readIconForApplication:(LauncherApplication *)application pixelSize:(NSUInteger)pixels {
     (void)application;
-    (void)pixels;
+    self.lastReadPixelSize = pixels;
     self.readCount += 1;
     return self.fixtureIcon;
 }
@@ -257,6 +309,94 @@ static void CheckKeyboard(void) {
     Check(probe.selectedApplicationIndex == 6, @"Initial selection starts on the visible page");
 }
 
+static void CheckClickLaunch(void) {
+    LauncherApplication *first = Application(@"First");
+    LauncherApplication *second = Application(@"Second");
+    LauncherProbe *probe = Probe(@[first, second]);
+    WindowVisibilityStub *window = [[WindowVisibilityStub alloc] init];
+    window.visible = YES;
+    probe.window = (LauncherWindow *)window;
+    SettingsBackdropStub *settings = [[SettingsBackdropStub alloc] init];
+    settings.hidden = YES;
+    probe.settingsBackdrop = (NSView *)settings;
+    ClickCollectionStub *collection = [[ClickCollectionStub alloc] init];
+    collection.item = [[ClickFeedbackStub alloc] init];
+    probe.collectionView = (LauncherPageCollectionView *)collection;
+    ClickRecognizerStub *recognizer = [[ClickRecognizerStub alloc] init];
+    recognizer.view = collection;
+    NSClickGestureRecognizer *click = (NSClickGestureRecognizer *)recognizer;
+
+    [probe activateClickedApplication:click];
+    Check(probe.selectedApplicationIndex == 0 && probe.lastLaunchedApplication == first && probe.launchCount == 1
+        && collection.item.animationCount == 1, @"The click sends its launch request immediately and still plays feedback");
+
+    probe.launchInProgress = YES;
+    collection.clickedIndex = 1;
+    [probe activateClickedApplication:click];
+    [probe launchSelectedApplication];
+    Check(probe.selectedApplicationIndex == 0 && probe.launchCount == 1 && collection.item.animationCount == 1,
+        @"Click and Return do not send a duplicate request while the application is opening");
+
+    probe.filteredApplications = @[second, first];
+    probe.launchInProgress = NO;
+    [probe activateClickedApplication:click];
+    Check(probe.lastLaunchedApplication == second && probe.launchCount == 2, @"A click opens the item displayed at the click position");
+}
+
+static void CheckScrolling(void) {
+    NSMutableArray *applications = [NSMutableArray array];
+    for (NSInteger index = 0; index < 36; index++) {
+        [applications addObject:Application([NSString stringWithFormat:@"Scroll%ld", (long)index])];
+    }
+    LauncherProbe *probe = Probe(applications);
+    SettingsBackdropStub *settings = [SettingsBackdropStub new];
+    settings.hidden = YES;
+    probe.settingsBackdrop = (NSView *)settings;
+    ScrollEventStub *event = [ScrollEventStub new];
+    event.precise = YES;
+    NSEvent *scroll = (NSEvent *)event;
+    event.phase = NSEventPhaseBegan;
+    event.scrollingDeltaX = -35.0;
+    [probe handleScrollWheel:scroll];
+    event.phase = NSEventPhaseEnded;
+    event.scrollingDeltaX = 0.0;
+    [probe handleScrollWheel:scroll];
+    Check(NSEqualPoints(probe.trackpadOffset, NSZeroPoint), @"A zero-delta Ended event clears gesture state");
+
+    event.phase = NSEventPhaseBegan;
+    event.scrollingDeltaX = -35.0;
+    [probe handleScrollWheel:scroll];
+    Check(probe.currentPage == 0, @"Separate short swipes do not combine into one page turn");
+    event.phase = NSEventPhaseChanged;
+    event.scrollingDeltaX = -40.0;
+    [probe handleScrollWheel:scroll];
+    event.scrollingDeltaX = -100.0;
+    [probe handleScrollWheel:scroll];
+    Check(probe.currentPage == 1, @"One continuous gesture can turn at most one page");
+
+    event.phase = NSEventPhaseNone;
+    event.momentumPhase = NSEventPhaseChanged;
+    [probe handleScrollWheel:scroll];
+    Check(probe.currentPage == 1, @"Inertial events do not page again");
+    event.momentumPhase = NSEventPhaseNone;
+    event.phase = NSEventPhaseBegan;
+    event.scrollingDeltaX = 0.0;
+    event.scrollingDeltaY = -75.0;
+    [probe handleScrollWheel:scroll];
+    Check(probe.currentPage == 2, @"An intentional vertical swipe can immediately follow the prior gesture");
+
+    event.phase = NSEventPhaseNone;
+    event.precise = NO;
+    event.scrollingDeltaY = 1.0;
+    event.timestamp = 2.0;
+    [probe handleScrollWheel:scroll];
+    event.timestamp = 2.1;
+    [probe handleScrollWheel:scroll];
+    Check(probe.currentPage == 1, @"A mouse wheel turns pages but retains its cooldown");
+    settings.hidden = NO;
+    Check([probe handleScrollWheel:scroll] == scroll, @"Settings handles its own scrolling");
+}
+
 static void CheckApplicationOrder(void) {
     LauncherApplication *alpha = Application(@"Alpha");
     LauncherApplication *beta = Application(@"Beta");
@@ -341,7 +481,7 @@ static void CheckApplicationOrder(void) {
     Check(probe.launchCount == launches, @"Releasing a drag does not launch the icon");
     probe.selectedApplicationIndex = 1;
     [probe clearDragHighlight];
-    Check(probe.selectedApplicationIndex == -1, @"Finishing a drag clears the selection shadow");
+    Check(probe.selectedApplicationIndex == -1, @"Finishing a drag clears the selection");
 }
 
 static void CheckIconCache(void) {
@@ -459,7 +599,15 @@ static void CheckIncrementalDiscovery(void) {
     [probe recordApplicationPaths:@[third.path]];
     [probe refreshApplicationsIfNeeded];
     WaitUntil(^BOOL { return !probe.discoveryInProgress; }, @"Updated visibility metadata is re-evaluated");
-    Check(probe.applicationsByPath[third.path] == nil, @"Incremental updates keep background applications filtered out");
+    Check([LauncherRankedApplications(probe.allApplications, @"third").firstObject.URL.path isEqualToString:third.path],
+        @"Apps with LSUIElement remain searchable after an incremental update");
+
+    WriteApplication(root, @"Third", @{@"LSUIElement": @YES, @"LSBackgroundOnly": @YES});
+    [probe recordApplicationPaths:@[third.path]];
+    [probe refreshApplicationsIfNeeded];
+    WaitUntil(^BOOL { return !probe.discoveryInProgress; }, @"Background-only metadata is re-evaluated");
+    Check(probe.applicationsByPath[third.path] == nil && LauncherRankedApplications(probe.allApplications, @"third").count == 0,
+        @"Background-only apps are removed from discovery and search");
     NSString *inside = [first.path stringByAppendingPathComponent:@"Contents/Helpers/Nested.app/Contents/Info.plist"];
     Check([LauncherApplicationPath(inside, @[root]) isEqual:first.path], @"Nested helper changes resolve to the outer application");
     Check(LauncherApplicationPath([root.path stringByAppendingString:@"-outside/Other.app"], @[root]) == nil, @"Path matching respects directory boundaries");
@@ -499,7 +647,7 @@ static void CheckPageAndDisplayState(void) {
     settingsSearch.stringValue = @"preserved settings search";
     probe.settingsSearchField = (NSSearchField *)settingsSearch;
     [probe updateLayoutForFrame:NSMakeRect(0, 0, 1280, 720)];
-    Check(probe.selectedApplicationIndex == 17 && probe.currentPage == 1 && probe.itemsPerPage == 10,
+    Check(probe.selectedApplicationIndex == 17 && probe.currentPage == 0 && probe.itemsPerPage == 21,
         @"Changing screen geometry retains the selected app on its new page");
     PageReloadStub *page = [[PageReloadStub alloc] init];
     probe.collectionView = (id)page;
@@ -518,6 +666,10 @@ static void CheckPageAndDisplayState(void) {
         Check(grid.size.width <= size.width && center - grid.size.height / 2.0 >= 70.0
             && center + grid.size.height / 2.0 <= size.height - 160.0, @"Grid fits between the search field and page controls");
     }
+    LauncherGridGeometry laptop = LauncherGridForSize(NSMakeSize(1280, 800));
+    LauncherGridGeometry desktop = LauncherGridForSize(NSMakeSize(1440, 900));
+    Check(laptop.compact && laptop.columns == 7 && laptop.rows == 3, @"A 1280-by-800-point display has 21 slots");
+    Check(!desktop.compact && desktop.columns == 6 && desktop.rows == 3, @"Larger screens preserve the standard grid");
 }
 
 static void CheckIconBatching(void) {
@@ -554,6 +706,40 @@ static ControlledIconProbe *IconProbe(NSArray<LauncherApplication *> *applicatio
     probe.applicationsByPath = models;
     probe.pageApplications = applications;
     return probe;
+}
+
+@interface SettingsTableStub : NSObject
+@property NSRect visibleRect;
+@end
+@implementation SettingsTableStub
+- (NSRange)rowsInRect:(NSRect)rect {
+    (void)rect;
+    return NSMakeRange(0, 2);
+}
+@end
+
+static void CheckSettingsIcons(void) {
+    LauncherApplication *mainPage = Application(@"MainPage");
+    LauncherApplication *cached = Application(@"Cached");
+    LauncherApplication *uncached = Application(@"Uncached");
+    ControlledIconProbe *probe = IconProbe(@[mainPage, cached, uncached]);
+    ((WindowVisibilityStub *)probe.window).backingScaleFactor = 2.0;
+    probe.pageApplications = @[mainPage, uncached];
+    probe.settingsApplications = @[cached, uncached];
+    SettingsBackdropStub *settings = [SettingsBackdropStub new];
+    probe.settingsBackdrop = (NSView *)settings;
+    probe.settingsTableView = (NSTableView *)[SettingsTableStub new];
+    [probe acceptLoadedIcon:probe.fixtureIcon forApplication:cached pixelSize:273];
+    [probe loadIconsForApplications:probe.settingsApplications];
+    WaitUntil(^BOOL { return uncached.iconLoaded; }, @"Settings loads the missing visible icon");
+    Check(probe.readCount == 1 && probe.lastReadPixelSize == 76 && uncached.iconPixelSize == 76
+        && cached.iconPixelSize == 273 && !mainPage.iconLoaded,
+        @"Settings reuses larger images, rasterizes misses at 38 points and leaves the covered grid alone");
+
+    settings.hidden = YES;
+    [probe loadIconsForApplications:probe.pageApplications];
+    WaitUntil(^BOOL { return mainPage.iconLoaded && uncached.iconPixelSize == 273; }, @"The grid upgrades a settings-sized icon when visible");
+    Check(probe.readCount == 3 && probe.lastReadPixelSize == 273, @"The grid resumes with its full Retina icon size");
 }
 
 static void CheckIconCancellationAndPriority(void) {
@@ -690,12 +876,15 @@ int main(void) {
     @autoreleasepool {
         CheckSearch();
         CheckKeyboard();
+        CheckClickLaunch();
+        CheckScrolling();
         CheckApplicationOrder();
         CheckIconCache();
         CheckIconInvalidation();
         CheckIncrementalDiscovery();
         CheckPageAndDisplayState();
         CheckIconBatching();
+        CheckSettingsIcons();
         CheckIconCancellationAndPriority();
         CheckIconRasterAndEviction();
         CheckWallpaperBake();

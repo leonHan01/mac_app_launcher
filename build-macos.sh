@@ -24,7 +24,7 @@ CLANG_MODULE_CACHE_PATH="$BUILD_DIR/module-cache" clang \
   "$ROOT_DIR/native/LauncherApp.m" \
   -framework Cocoa \
   -framework QuartzCore \
-  -framework Accelerate -framework ImageIO -framework CoreServices \
+  -framework Accelerate -framework ImageIO -framework CoreServices -framework Carbon \
   -o "$CONTENTS_DIR/MacOS/MacLauncher"
 
 ditto "$ROOT_DIR/native/Info.plist" "$CONTENTS_DIR/Info.plist"

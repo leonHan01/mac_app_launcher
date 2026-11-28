@@ -14,7 +14,7 @@ CLANG_MODULE_CACHE_PATH="$TEST_BUILD_DIR/module-cache" clang \
   -fobjc-arc -Os -mmacosx-version-min=13.0 -Wall -Wextra -Werror \
   "$SCRIPT_DIR/../tests/LauncherLogicTests.m" \
   -framework Cocoa -framework QuartzCore \
-  -framework Accelerate -framework ImageIO -framework CoreServices \
+  -framework Accelerate -framework ImageIO -framework CoreServices -framework Carbon \
   -o "$TEST_BUILD_DIR/launcher-logic-tests"
 
 "$TEST_BUILD_DIR/launcher-logic-tests"
@@ -28,7 +28,7 @@ CLANG_MODULE_CACHE_PATH="$TEST_BUILD_DIR/module-cache" clang \
   -fobjc-arc -Os -mmacosx-version-min=13.0 -Wall -Wextra -Werror \
   "$SCRIPT_DIR/../tests/LauncherLayoutTests.m" \
   -framework Cocoa -framework QuartzCore \
-  -framework Accelerate -framework ImageIO -framework CoreServices \
+  -framework Accelerate -framework ImageIO -framework CoreServices -framework Carbon \
   -o "$TEST_BUILD_DIR/launcher-layout-tests"
 
 "$TEST_BUILD_DIR/launcher-layout-tests"
