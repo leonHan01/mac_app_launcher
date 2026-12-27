@@ -10,28 +10,27 @@
 static NSUserInterfaceItemIdentifier const LauncherItemIdentifier = @"LauncherItem";
 static NSUserInterfaceItemIdentifier const SettingsCellIdentifier = @"SettingsCell";
 
-static const CGFloat LauncherItemWidth = 160.0;
-static const CGFloat LauncherItemHeight = 170.0;
+static const CGFloat LauncherItemWidth = 176.0;
+static const CGFloat LauncherItemHeight = 168.0;
 static const CGFloat LauncherIconSize = 136.4;
 static const CGFloat LauncherSettingsIconSize = 38.0;
-static const CGFloat LauncherActiveIconScale = 1.12;
-// Leave room for the top row to scale up inside the clipped page container.
+// Keep a little breathing room above the first row in the clipped page container.
 static const CGFloat LauncherGridTopInset = 9.0;
 static const NSUInteger LauncherIconBatchSize = 4;
 static const NSUInteger LauncherIconCacheBytes = 32 * 1024 * 1024;
-static const CGFloat LauncherColumnSpacing = 54.0;
-static const CGFloat LauncherRowSpacing = 36.0;
-static const CGFloat LauncherGridSideInset = 180.0;
-static const CGFloat LauncherGridTopReserve = 230.0;
-static const CGFloat LauncherGridBottomReserve = 160.0;
-static const CGFloat LauncherGridTopMargin = 70.0;
-static const NSInteger LauncherMaxColumns = 8;
+static const CGFloat LauncherColumnSpacing = 84.0;
+static const CGFloat LauncherMinColumnSpacing = 28.0;
+static const CGFloat LauncherRowSpacing = 40.0;
+static const CGFloat LauncherGridSideInset = 120.0;
+static const CGFloat LauncherGridSearchReserve = 96.0;
+static const CGFloat LauncherGridFooterReserve = 78.0;
+static const NSInteger LauncherMaxColumns = 7;
 static const NSInteger LauncherMaxRows = 5;
-static const CGFloat LauncherSearchFieldMaxWidth = 460.0;
+static const CGFloat LauncherSearchFieldMaxWidth = 248.0;
 static const CGFloat LauncherSearchFieldMinWidth = 160.0;
 static const CGFloat LauncherChromeHorizontalMargin = 120.0;
-static const CGFloat LauncherSettingsPanelMaxWidth = 720.0;
-static const CGFloat LauncherSettingsPanelMaxHeight = 680.0;
+static const CGFloat LauncherSettingsPanelMaxWidth = 620.0;
+static const CGFloat LauncherSettingsPanelMaxHeight = 640.0;
 static const CGFloat LauncherSettingsPanelVerticalMargin = 100.0;
 static const CGFloat LauncherWallpaperMaxPixelSize = 1536.0;
 static const CGFloat LauncherWallpaperBlurSigma = 30.0;
@@ -42,8 +41,8 @@ static const CGFloat LauncherFallbackBlue = 0.22;
 static const CGFloat LauncherScrimRed = 0.015;
 static const CGFloat LauncherScrimGreen = 0.025;
 static const CGFloat LauncherScrimBlue = 0.045;
-static const CGFloat LauncherScrimAlphaDark = 0.34;
-static const CGFloat LauncherScrimAlphaLight = 0.26;
+static const CGFloat LauncherScrimAlphaDark = 0.27;
+static const CGFloat LauncherScrimAlphaLight = 0.22;
 static const CGFloat LauncherScrimAlphaHighContrast = 0.48;
 
 // Virtual key codes match kVK_* in Carbon/Events.h.
@@ -75,9 +74,11 @@ static NSString * const LauncherIconRevisionIdentifier = @"identifier";
 static NSString * const LauncherIconRevisionVersion = @"version";
 static NSString * const LauncherIconRevisionShortVersion = @"shortVersion";
 static NSString * const LauncherReorderPasteboardType = @"com.leon.maclauncher.reorder";
+static NSString * const LauncherCopyIdentifiersKey = @"PathScopedBundleIdentifiers";
 static NSString * const LauncherApplicationOrderDefaultsKey = @"ApplicationOrder";
 static NSString * const LauncherGlobalHotKeyDefaultsKey = @"GlobalHotKey";
 static NSString * const LauncherIconScaleAnimationKey = @"launcherIconScale";
+static NSString * const LauncherActivationAnimationKey = @"launcherActivation";
 
 static const OSType LauncherHotKeySignature = 0x4D4C4E43; // MLNC
 static const struct {
@@ -103,7 +104,9 @@ static NSString *LauncherNormalizedSearch(NSString *value) {
 @interface LauncherApplication : NSObject
 @property (copy) NSString *name;
 @property (copy) NSString *bundleIdentifier;
+@property BOOL usesPathIdentity;
 @property (copy) NSString *normalizedName;
+@property (copy) NSString *fileNameAlias;
 @property (copy) NSString *pinyin;
 @property (copy) NSString *pinyinInitials;
 @property (copy) NSDictionary *iconRevision;
@@ -121,6 +124,8 @@ static NSString *LauncherNormalizedSearch(NSString *value) {
 
 - (void)updateSearchIndex {
     self.normalizedName = LauncherNormalizedSearch(self.name);
+    NSString *fileName = LauncherNormalizedSearch(self.URL.lastPathComponent.stringByDeletingPathExtension);
+    self.fileNameAlias = fileName.length && ![fileName isEqual:self.normalizedName] ? fileName : nil;
     NSMutableString *latin = [self.name mutableCopy] ?: [NSMutableString string];
     CFStringTransform((CFMutableStringRef)latin, NULL, CFSTR("Any-Latin; Latin-ASCII"), false);
     NSArray<NSString *> *syllables = [LauncherNormalizedSearch(latin) componentsSeparatedByString:@" "];
@@ -141,6 +146,9 @@ static NSString *LauncherNormalizedSearch(NSString *value) {
     if ([self.normalizedName isEqualToString:query]) return LauncherSearchRankExactName;
     if ([self.normalizedName hasPrefix:query]) return LauncherSearchRankNamePrefix;
     if ([self.normalizedName containsString:query]) return LauncherSearchRankNameSubstring;
+    if ([self.fileNameAlias isEqualToString:query]) return LauncherSearchRankExactName;
+    if ([self.fileNameAlias hasPrefix:query]) return LauncherSearchRankNamePrefix;
+    if ([self.fileNameAlias containsString:query]) return LauncherSearchRankNameSubstring;
     if ([self.pinyin isEqualToString:compactQuery]) return LauncherSearchRankExactPinyin;
     if ([self.pinyin hasPrefix:compactQuery]) return LauncherSearchRankPinyinPrefix;
     if ([self.pinyin containsString:compactQuery]) return LauncherSearchRankPinyinSubstring;
@@ -224,28 +232,37 @@ static void LauncherRecordFileRevision(NSMutableDictionary *revision, NSURL *fil
     revision[file.path] = LauncherFileRevision(file);
 }
 
-static NSArray<NSString *> *LauncherBundleLocalizations(NSURL *bundleURL, NSDictionary *info) {
+static NSString *LauncherString(id value) {
+    return [value isKindOfClass:NSString.class] ? value : nil;
+}
+
+// Keep the actual directory spelling. NSBundle may return a canonicalized language tag.
+static NSArray<NSURL *> *LauncherLocalizedInfoFiles(NSURL *bundleURL, NSDictionary *info) {
     NSURL *resources = [bundleURL URLByAppendingPathComponent:@"Contents/Resources"];
     NSArray<NSURL *> *entries = [NSFileManager.defaultManager contentsOfDirectoryAtURL:resources
         includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
-    NSMutableArray<NSString *> *localizations = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSURL *> *folders = [NSMutableDictionary dictionary];
     for (NSURL *entry in entries) {
         if ([entry.pathExtension isEqualToString:@"lproj"]) {
-            [localizations addObject:entry.lastPathComponent.stringByDeletingPathExtension];
+            folders[entry.lastPathComponent.stringByDeletingPathExtension] = entry;
         }
     }
-    if (localizations.count == 0 && [info[@"CFBundleDevelopmentRegion"] length] > 0) {
-        [localizations addObject:info[@"CFBundleDevelopmentRegion"]];
+    if (!folders.count) return @[];
+    NSMutableOrderedSet *languages = [NSMutableOrderedSet orderedSetWithArray:
+        [NSBundle preferredLocalizationsFromArray:folders.allKeys forPreferences:NSLocale.preferredLanguages]];
+    NSString *development = LauncherString(info[@"CFBundleDevelopmentRegion"]);
+    if (development.length) [languages addObject:development];
+    [languages addObject:@"Base"];
+    NSMutableArray *files = [NSMutableArray array];
+    for (NSString *language in languages) {
+        NSURL *folder = folders[language] ?: folders[[language stringByReplacingOccurrencesOfString:@"-" withString:@"_"]]
+            ?: folders[[language stringByReplacingOccurrencesOfString:@"_" withString:@"-"]];
+        if (folder) [files addObject:[folder URLByAppendingPathComponent:@"InfoPlist.strings"]];
     }
-    return localizations;
+    return files;
 }
 
-static NSURL *LauncherInfoStringsURL(NSURL *bundleURL, NSString *localization) {
-    NSString *folder = [[localization stringByReplacingOccurrencesOfString:@"-" withString:@"_"] stringByAppendingPathExtension:@"lproj"];
-    return [[bundleURL URLByAppendingPathComponent:@"Contents/Resources"] URLByAppendingPathComponent:[folder stringByAppendingPathComponent:@"InfoPlist.strings"]];
-}
-
-static NSDictionary *LauncherIconRevisionForInfo(NSURL *bundleURL, NSDictionary *info) {
+static NSDictionary *LauncherIconRevisionForInfo(NSURL *bundleURL, NSDictionary *info, NSArray<NSURL *> *localizedFiles) {
     NSMutableDictionary *revision = [NSMutableDictionary dictionary];
     revision[LauncherIconRevisionIdentifier] = info[@"CFBundleIdentifier"] ?: @"";
     revision[LauncherIconRevisionVersion] = info[@"CFBundleVersion"] ?: @"";
@@ -259,12 +276,8 @@ static NSDictionary *LauncherIconRevisionForInfo(NSURL *bundleURL, NSDictionary 
         if (iconName.pathExtension.length == 0) iconName = [iconName stringByAppendingPathExtension:@"icns"];
         [files addObject:[resources URLByAppendingPathComponent:iconName]];
     }
-    NSArray<NSString *> *localizations = LauncherBundleLocalizations(bundleURL, info);
-    if (localizations.count > 0) {
-        for (NSString *localization in [NSBundle preferredLocalizationsFromArray:localizations]) {
-            [files addObject:LauncherInfoStringsURL(bundleURL, localization)];
-        }
-    }
+    [files addObject:resources];
+    [files addObjectsFromArray:localizedFiles];
     for (NSURL *file in files) LauncherRecordFileRevision(revision, file);
     return revision;
 }
@@ -309,19 +322,41 @@ static NSString *LauncherApplicationPath(NSString *path, NSArray<NSURL *> *roots
     return nil;
 }
 
-static NSString *LauncherDisplayName(NSURL *URL, NSDictionary *info) {
-    NSString *name = nil;
-    NSArray<NSString *> *localizations = LauncherBundleLocalizations(URL, info);
-    if (localizations.count > 0) {
-        for (NSString *localization in [NSBundle preferredLocalizationsFromArray:localizations]) {
-            NSDictionary *strings = [NSDictionary dictionaryWithContentsOfURL:LauncherInfoStringsURL(URL, localization)];
-            name = strings[@"CFBundleDisplayName"] ?: strings[@"CFBundleName"];
-            if (name.length > 0) break;
+// Match the full enumerator's hidden-file and package boundaries on incremental updates.
+static BOOL LauncherIsDiscoverableURL(NSURL *url, NSArray<NSURL *> *roots) {
+    if (![LauncherApplicationPath(url.path, roots) isEqual:url.path]) return NO;
+    NSURL *current = url;
+    while (current.path.length > 1) {
+        for (NSURL *root in roots) {
+            if ([current.path isEqual:root.URLByResolvingSymlinksInPath.standardizedURL.path]) return YES;
         }
+        if ([current.lastPathComponent hasPrefix:@"."]) return NO;
+        NSDictionary *values = [current resourceValuesForKeys:@[NSURLIsHiddenKey, NSURLIsPackageKey] error:nil];
+        if (!values || [values[NSURLIsHiddenKey] boolValue] ||
+            (current != url && [values[NSURLIsPackageKey] boolValue])) return NO;
+        current = current.URLByDeletingLastPathComponent;
     }
-    if (name.length == 0) name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
-    if (name.length == 0) name = URL.lastPathComponent.stringByDeletingPathExtension;
-    return name;
+    return NO;
+}
+
+static NSString *LauncherNameFromInfo(NSDictionary *info) {
+    NSString *name = LauncherString(info[@"CFBundleDisplayName"]);
+    return name.length ? name : LauncherString(info[@"CFBundleName"]);
+}
+
+static NSString *LauncherDisplayName(NSURL *URL, NSDictionary *info, NSArray<NSURL *> *localizedFiles) {
+    // Some system translations are available only through the bundle resource
+    // cache. Keep direct file reads for user apps that can be updated in place.
+    if ([URL.path hasPrefix:@"/System/Applications/"]) {
+        NSString *localized = LauncherNameFromInfo([NSBundle bundleWithURL:URL].localizedInfoDictionary);
+        if (localized.length) return localized;
+    }
+    for (NSURL *file in localizedFiles) {
+        NSString *name = LauncherNameFromInfo([NSDictionary dictionaryWithContentsOfURL:file]);
+        if (name.length) return name;
+    }
+    NSString *name = LauncherNameFromInfo(info);
+    return name.length ? name : URL.lastPathComponent.stringByDeletingPathExtension;
 }
 
 static LauncherApplication *LauncherReadApplication(NSURL *URL, LauncherApplication *known) {
@@ -332,16 +367,20 @@ static LauncherApplication *LauncherReadApplication(NSURL *URL, LauncherApplicat
     BOOL directory = NO;
     if (![NSFileManager.defaultManager fileExistsAtPath:URL.path isDirectory:&directory] || !directory) return nil;
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[URL URLByAppendingPathComponent:@"Contents/Info.plist"]];
+    if ([LauncherString(info[@"CFBundleIdentifier"]) isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return nil;
     // LSUIElement apps can show windows even when they are absent from the Dock.
-    if (info == nil || [info[@"LSBackgroundOnly"] boolValue]) return nil;
-    NSString *packageType = info[@"CFBundlePackageType"];
+    id background = info[@"LSBackgroundOnly"];
+    if (info == nil || ([background respondsToSelector:@selector(boolValue)] && [background boolValue])) return nil;
+    NSString *packageType = LauncherString(info[@"CFBundlePackageType"]);
+    if (info[@"CFBundlePackageType"] && !packageType) return nil;
     if (packageType.length > 0 && ![packageType isEqualToString:@"APPL"]) return nil;
-    NSString *name = LauncherDisplayName(URL, info);
+    NSArray *localizedFiles = LauncherLocalizedInfoFiles(URL, info);
+    NSString *name = LauncherDisplayName(URL, info, localizedFiles);
     LauncherApplication *application = [[LauncherApplication alloc] init];
     application.URL = URL;
     application.name = name;
-    application.bundleIdentifier = info[@"CFBundleIdentifier"] ?: @"";
-    application.iconRevision = LauncherIconRevisionForInfo(URL, info);
+    application.bundleIdentifier = LauncherString(info[@"CFBundleIdentifier"]) ?: @"";
+    application.iconRevision = LauncherIconRevisionForInfo(URL, info, localizedFiles);
     if ([known.name isEqualToString:name] && [known.bundleIdentifier isEqualToString:application.bundleIdentifier]
         && LauncherSameIconRevision(application, known)) return known;
     [application updateSearchIndex];
@@ -352,14 +391,18 @@ static NSDictionary<NSString *, LauncherApplication *> *LauncherReadApplications
     NSMutableDictionary<NSString *, LauncherApplication *> *applications = [NSMutableDictionary dictionaryWithCapacity:urls.count];
     os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     os_unfair_lock_t lockPointer = &lock;
-    dispatch_apply(urls.count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t index) {
-        @autoreleasepool {
-            NSURL *URL = urls[index];
-            LauncherApplication *application = LauncherReadApplication(URL, known[URL.path]);
-            if (application == nil) return;
-            os_unfair_lock_lock(lockPointer);
-            applications[URL.path] = application;
-            os_unfair_lock_unlock(lockPointer);
+    // Two readers bound concurrent filesystem work even on many-core machines.
+    NSUInteger workers = MIN(2UL, urls.count);
+    dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t worker) {
+        for (NSUInteger index = worker; index < urls.count; index += workers) {
+            @autoreleasepool {
+                NSURL *URL = urls[index];
+                LauncherApplication *application = LauncherReadApplication(URL, known[URL.path]);
+                if (application == nil) continue;
+                os_unfair_lock_lock(lockPointer);
+                applications[URL.path] = application;
+                os_unfair_lock_unlock(lockPointer);
+            }
         }
     });
     return applications;
@@ -373,7 +416,7 @@ static NSArray<LauncherApplication *> *LauncherSortedApplications(NSDictionary<N
 }
 
 static NSString *LauncherOrderKey(LauncherApplication *application) {
-    if (application.bundleIdentifier.length > 0) return [@"id:" stringByAppendingString:application.bundleIdentifier];
+    if (!application.usesPathIdentity && application.bundleIdentifier.length > 0) return [@"id:" stringByAppendingString:application.bundleIdentifier];
     return [@"path:" stringByAppendingString:application.URL.path ?: @""];
 }
 
@@ -425,12 +468,18 @@ static NSArray<NSString *> *LauncherOrderAfterMove(NSArray<LauncherApplication *
         [keys addObject:key];
         [seen addObject:key];
     }
+    // Only permute visible slots. A hidden or temporarily absent application
+    // keeps its original position in the complete order.
+    NSMutableArray *result = [NSMutableArray array];
+    NSMutableSet *saved = [NSMutableSet set];
+    NSUInteger next = 0;
     for (NSString *key in previousOrder) {
-        if (![key isKindOfClass:NSString.class] || key.length == 0 || [seen containsObject:key]) continue;
-        [keys addObject:key];
-        [seen addObject:key];
+        if (![key isKindOfClass:NSString.class] || key.length == 0 || [saved containsObject:key]) continue;
+        [saved addObject:key];
+        [result addObject:[seen containsObject:key] ? keys[next++] : key];
     }
-    return keys;
+    while (next < keys.count) [result addObject:keys[next++]];
+    return result;
 }
 
 // dropGlobal is the insertion gap. Removing an earlier item shifts that gap left.
@@ -445,13 +494,18 @@ static NSInteger LauncherDropIndex(NSInteger from, NSInteger dropGlobal, NSInteg
 typedef struct {
     NSSize itemSize;
     CGFloat iconSize;
-    CGFloat columnSpacing;
     CGFloat rowSpacing;
 } LauncherGridMetrics;
 
-static LauncherGridMetrics LauncherMetricsForGrid(BOOL compact) {
-    if (compact) return (LauncherGridMetrics){NSMakeSize(126.0, 136.0), 102.0, 30.0, 24.0};
-    return (LauncherGridMetrics){NSMakeSize(LauncherItemWidth, LauncherItemHeight), LauncherIconSize, LauncherColumnSpacing, LauncherRowSpacing};
+// Scale the seven-column Launchpad grid as a unit. AppKit rounds fractional
+// item frames, so only the image itself uses a fractional size.
+static LauncherGridMetrics LauncherMetricsForGrid(CGFloat compact) {
+    return (LauncherGridMetrics){
+        NSMakeSize(floor(LauncherItemWidth - (LauncherItemWidth - 128) * compact),
+                   floor(LauncherItemHeight - (LauncherItemHeight - 114) * compact)),
+        LauncherIconSize - (LauncherIconSize - 84) * compact,
+        floor(LauncherRowSpacing - (LauncherRowSpacing - 12) * compact)
+    };
 }
 
 typedef struct {
@@ -459,23 +513,33 @@ typedef struct {
     NSInteger rows;
     NSSize size;
     CGFloat centerYOffset;
-    BOOL compact;
+    CGFloat compact;
+    CGFloat columnSpacing;
 } LauncherGridGeometry;
 
 static LauncherGridGeometry LauncherGridForSize(NSSize size) {
     LauncherGridGeometry grid;
-    grid.compact = size.width < 1400.0 || size.height < 850.0;
+    LauncherGridMetrics small = LauncherMetricsForGrid(1), large = LauncherMetricsForGrid(0);
+    CGFloat smallHeight = LauncherMaxRows * small.itemSize.height + (LauncherMaxRows - 1) * small.rowSpacing;
+    CGFloat largeHeight = LauncherMaxRows * large.itemSize.height + (LauncherMaxRows - 1) * large.rowSpacing;
+    CGFloat availableHeight = size.height - LauncherGridSearchReserve - LauncherGridFooterReserve;
+    CGFloat availableWidth = size.width - LauncherGridSideInset;
+    CGFloat scaleY = (availableHeight - smallHeight) / (largeHeight - smallHeight);
+    CGFloat scaleX = ((availableWidth - (LauncherMaxColumns - 1) * LauncherMinColumnSpacing) / LauncherMaxColumns
+                      - small.itemSize.width) / (large.itemSize.width - small.itemSize.width);
+    grid.compact = 1.0 - MAX(0.0, MIN(1.0, MIN(scaleX, scaleY)));
     LauncherGridMetrics metrics = LauncherMetricsForGrid(grid.compact);
-    CGFloat sideInset = grid.compact ? 120.0 : LauncherGridSideInset;
-    CGFloat columnStride = metrics.itemSize.width + metrics.columnSpacing;
-    CGFloat rowStride = metrics.itemSize.height + metrics.rowSpacing;
-    grid.columns = MIN(LauncherMaxColumns, MAX(1, (NSInteger)floor((size.width - sideInset + metrics.columnSpacing) / columnStride)));
-    grid.rows = MIN(LauncherMaxRows, MAX(1, (NSInteger)floor((size.height - LauncherGridTopReserve + metrics.rowSpacing) / rowStride)));
-    grid.size = NSMakeSize(grid.columns * columnStride - metrics.columnSpacing,
-                          grid.rows * rowStride - metrics.rowSpacing);
-    CGFloat centerY = MIN(size.height / 2.0 - 5.0, size.height - LauncherGridBottomReserve - grid.size.height / 2.0);
-    centerY = MAX(LauncherGridTopMargin + grid.size.height / 2.0, centerY);
-    grid.centerYOffset = centerY - size.height / 2.0;
+    grid.columns = MIN(LauncherMaxColumns, MAX(1, (NSInteger)floor((availableWidth + LauncherMinColumnSpacing)
+        / (metrics.itemSize.width + LauncherMinColumnSpacing))));
+    grid.rows = MIN(LauncherMaxRows, MAX(1, (NSInteger)floor((availableHeight + metrics.rowSpacing)
+        / (metrics.itemSize.height + metrics.rowSpacing))));
+    CGFloat targetWidth = MIN(availableWidth, size.width * 0.84);
+    CGFloat gap = floor((targetWidth - grid.columns * metrics.itemSize.width) / MAX(1, grid.columns - 1));
+    grid.columnSpacing = MIN(LauncherColumnSpacing, MAX(LauncherMinColumnSpacing, gap));
+    grid.size = NSMakeSize(grid.columns * metrics.itemSize.width + (grid.columns - 1) * grid.columnSpacing,
+                           grid.rows * metrics.itemSize.height + (grid.rows - 1) * metrics.rowSpacing);
+    // Bounds are unflipped. Reserve the same amount of extra air above and below.
+    grid.centerYOffset = (LauncherGridFooterReserve - LauncherGridSearchReserve) / 2.0;
     return grid;
 }
 
@@ -684,7 +748,7 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 }
 @end
 
-@interface LauncherSearchPillView : NSVisualEffectView
+@interface LauncherSearchPillView : NSView
 @property (weak) NSSearchField *searchField;
 @end
 
@@ -708,7 +772,7 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 - (BOOL)isFlipped { return YES; }
 
 - (NSSize)intrinsicContentSize {
-    return NSMakeSize(MAX(16.0, self.pageCount * 14.0), 18.0);
+    return NSMakeSize(MAX(16.0, self.pageCount * 16.0), 18.0);
 }
 
 - (void)updateWithPageCount:(NSInteger)pageCount currentPage:(NSInteger)currentPage {
@@ -721,7 +785,7 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 
 - (void)drawRect:(NSRect)dirtyRect {
     if (self.pageCount <= 1) return;
-    CGFloat spacing = 14.0;
+    CGFloat spacing = 16.0;
     CGFloat totalWidth = self.pageCount * spacing;
     CGFloat startX = NSMidX(self.bounds) - totalWidth / 2.0 + spacing / 2.0;
     for (NSInteger index = 0; index < self.pageCount; index++) {
@@ -729,7 +793,7 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
             ? [NSColor colorWithWhite:1.0 alpha:0.92]
             : [NSColor colorWithWhite:1.0 alpha:0.34];
         [color setFill];
-        NSRect dotRect = NSMakeRect(startX + index * spacing - 3.0, NSMidY(self.bounds) - 3.0, 6.0, 6.0);
+        NSRect dotRect = NSMakeRect(startX + index * spacing - 3.5, NSMidY(self.bounds) - 3.5, 7.0, 7.0);
         [[NSBezierPath bezierPathWithOvalInRect:dotRect] fill];
     }
 }
@@ -737,7 +801,7 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 - (void)mouseDown:(NSEvent *)event {
     if (self.pageCount <= 1 || self.pageHandler == nil) return;
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-    CGFloat spacing = 14.0;
+    CGFloat spacing = 16.0;
     CGFloat totalWidth = self.pageCount * spacing;
     CGFloat startX = NSMidX(self.bounds) - totalWidth / 2.0;
     NSInteger page = (NSInteger)floor((point.x - startX) / spacing);
@@ -749,10 +813,13 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 
 @interface LauncherItemView : NSView
 @property (weak) NSImageView *iconView;
-@property BOOL hovered;
-@property (nonatomic) BOOL keyboardSelected;
+@property (nonatomic, readonly) BOOL hovered;
+@property (nonatomic, getter=isSelected) BOOL selected;
+@property (nonatomic, getter=isPressed) BOOL pressed;
 - (void)setHovered:(BOOL)hovered animated:(BOOL)animated;
-- (void)animateClick;
+- (void)refreshFeedbackAnimated:(BOOL)animated;
+- (void)showActivationFeedback;
+- (void)resetFeedback;
 @end
 
 @implementation LauncherItemView
@@ -762,31 +829,79 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
     if (self == nil) return nil;
     self.wantsLayer = YES;
     self.layer.masksToBounds = NO;
-    self.layer.cornerRadius = 16.0;
-    self.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.88].CGColor;
+    self.layer.cornerRadius = 18.0;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
     self.focusRingType = NSFocusRingTypeNone;
     return self;
 }
 
+- (BOOL)wantsUpdateLayer { return YES; }
+
+- (void)updateLayer {
+    NSColor *fill = nil;
+    NSColor *stroke = nil;
+    CGFloat width = 0.0;
+    if (self.selected || self.pressed || self.hovered) {
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        BOOL highContrast = workspace.accessibilityDisplayShouldIncreaseContrast;
+        BOOL opaque = highContrast || workspace.accessibilityDisplayShouldReduceTransparency;
+        if (self.selected || self.pressed) {
+            fill = opaque ? [NSColor colorWithWhite:self.pressed ? 0.12 : 0.25 alpha:1]
+                : [NSColor colorWithWhite:0 alpha:self.pressed ? 0.34 : 0.21];
+            stroke = [NSColor colorWithWhite:1 alpha:highContrast ? 1 : 0.58];
+            width = highContrast ? 2.5 : 1.25;
+        } else {
+            fill = opaque ? [NSColor colorWithWhite:0.18 alpha:1] : [NSColor colorWithWhite:1 alpha:0.09];
+            stroke = [NSColor colorWithWhite:1 alpha:highContrast ? 0.8 : 0.16];
+            width = highContrast ? 1.0 : 0.5;
+        }
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.backgroundColor = fill.CGColor;
+    self.layer.borderColor = stroke.CGColor;
+    self.layer.borderWidth = width;
+    [CATransaction commit];
+}
+
+- (void)refreshFeedbackAnimated:(BOOL)animated {
+    self.needsDisplay = YES;
+    if (!animated) [self.iconView.superview.layer removeAnimationForKey:LauncherIconScaleAnimationKey];
+    [self updateIconScaleAnimated:animated];
+}
+
+- (void)layout {
+    [super layout];
+    [self updateIconScaleAnimated:NO];
+}
+
 - (void)updateIconScaleAnimated:(BOOL)animated {
-    CALayer *layer = self.iconView.layer;
+    // AppKit owns the image view's frame transform. Scale its contents around
+    // their center without moving the hit target or the drag preview.
+    CALayer *layer = self.iconView.superview.layer;
     if (layer == nil) return;
-    BOOL shouldScale = self.hovered && !self.keyboardSelected;
-    CATransform3D target = shouldScale ? CATransform3DMakeScale(LauncherActiveIconScale, LauncherActiveIconScale, 1.0)
-        : CATransform3DIdentity;
-    if (animated && CATransform3DEqualToTransform(layer.transform, target)) return;
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat scale = 1.0;
+    if (!reduceMotion) {
+        if (self.pressed) scale = 0.95;
+        else if (self.hovered || self.selected) scale = 1.025;
+    }
+    CATransform3D target = CATransform3DMakeScale(scale, scale, 1.0);
+    target.m41 = (0.5 - layer.anchorPoint.x) * layer.bounds.size.width * (1.0 - scale);
+    target.m42 = (0.5 - layer.anchorPoint.y) * layer.bounds.size.height * (1.0 - scale);
+    if (CATransform3DEqualToTransform(layer.sublayerTransform, target)) return;
 
     CABasicAnimation *animation = nil;
-    if (animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
-        animation = [CABasicAnimation animationWithKeyPath:@"transform"];
-        animation.fromValue = [NSValue valueWithCATransform3D:(layer.presentationLayer ?: layer).transform];
+    if (animated && !reduceMotion) {
+        animation = [CABasicAnimation animationWithKeyPath:@"sublayerTransform"];
+        animation.fromValue = [NSValue valueWithCATransform3D:(layer.presentationLayer ?: layer).sublayerTransform];
         animation.toValue = [NSValue valueWithCATransform3D:target];
-        animation.duration = 0.16;
+        animation.duration = self.pressed ? 0.07 : 0.12;
         animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    layer.transform = target;
+    layer.sublayerTransform = target;
     if (animation != nil) {
         [layer addAnimation:animation forKey:LauncherIconScaleAnimationKey];
     } else {
@@ -795,37 +910,39 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
     [CATransaction commit];
 }
 
-- (void)animateClick {
-    CALayer *layer = self.iconView.layer;
-    if (layer == nil || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) return;
-
-    NSValue *initial = [NSValue valueWithCATransform3D:(layer.presentationLayer ?: layer).transform];
-    NSValue *pressed = [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.88, 0.88, 1.0)];
-    NSValue *resting = [NSValue valueWithCATransform3D:layer.transform];
-    CAMediaTimingFunction *easeOut = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
-    animation.values = @[initial, pressed, resting, resting];
-    animation.keyTimes = @[@0.0, @0.25, @0.78, @1.0];
-    animation.timingFunctions = @[easeOut, easeOut, easeOut];
-    animation.duration = 0.14;
-    [layer addAnimation:animation forKey:LauncherIconScaleAnimationKey];
+- (void)showActivationFeedback {
+    CABasicAnimation *flash = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    flash.fromValue = @0.68;
+    flash.toValue = @1.0;
+    flash.duration = 0.14;
+    flash.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [self.iconView.layer addAnimation:flash forKey:LauncherActivationAnimationKey];
 }
 
 - (void)setHovered:(BOOL)hovered animated:(BOOL)animated {
-    if (animated && self.hovered == hovered) return;
-    self.hovered = hovered;
-    [self updateIconScaleAnimated:animated];
+    if (_hovered == hovered) return;
+    _hovered = hovered;
+    [self refreshFeedbackAnimated:animated];
 }
 
-- (void)setKeyboardSelected:(BOOL)keyboardSelected {
-    if (_keyboardSelected == keyboardSelected) return;
-    _keyboardSelected = keyboardSelected;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.layer.borderWidth = keyboardSelected ? 2.0 : 0.0;
-    self.layer.backgroundColor = keyboardSelected ? [NSColor colorWithWhite:0.0 alpha:0.24].CGColor : nil;
-    [CATransaction commit];
-    [self updateIconScaleAnimated:YES];
+- (void)setSelected:(BOOL)selected {
+    if (_selected == selected) return;
+    _selected = selected;
+    [self refreshFeedbackAnimated:YES];
+}
+
+- (void)setPressed:(BOOL)pressed {
+    if (_pressed == pressed) return;
+    _pressed = pressed;
+    [self refreshFeedbackAnimated:YES];
+}
+
+- (void)resetFeedback {
+    _hovered = NO;
+    _pressed = NO;
+    _selected = NO;
+    [self.iconView.layer removeAnimationForKey:LauncherActivationAnimationKey];
+    [self refreshFeedbackAnimated:NO];
 }
 
 @end
@@ -846,8 +963,12 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 - (void)loadView {
     self.view = [[LauncherItemView alloc] initWithFrame:NSMakeRect(0, 0, LauncherItemWidth, LauncherItemHeight)];
 
+    NSView *iconContainer = [[NSView alloc] initWithFrame:NSZeroRect];
+    iconContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    iconContainer.wantsLayer = YES;
+    iconContainer.layer.masksToBounds = NO;
     self.iconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
-    self.iconView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.iconView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
     self.iconView.imageAlignment = NSImageAlignCenter;
     self.iconView.wantsLayer = YES;
@@ -855,34 +976,36 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
     self.nameLabel = [NSTextField labelWithString:@""];
     self.nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.nameLabel.alignment = NSTextAlignmentCenter;
-    self.nameLabel.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightMedium];
-    self.nameLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.96];
+    self.nameLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    self.nameLabel.textColor = NSColor.whiteColor;
     self.nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     self.nameLabel.maximumNumberOfLines = 1;
     self.nameLabel.cell.truncatesLastVisibleLine = YES;
     NSShadow *labelShadow = [[NSShadow alloc] init];
     labelShadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.72];
-    labelShadow.shadowBlurRadius = 3.0;
+    labelShadow.shadowBlurRadius = 2.5;
     labelShadow.shadowOffset = NSMakeSize(0, -1);
     self.nameLabel.shadow = labelShadow;
 
-    [self.view addSubview:self.iconView];
+    [iconContainer addSubview:self.iconView];
+    [self.view addSubview:iconContainer];
     [self.view addSubview:self.nameLabel];
     self.itemView.iconView = self.iconView;
-    self.iconSizeConstraint = [self.iconView.widthAnchor constraintEqualToConstant:LauncherIconSize];
+    self.iconSizeConstraint = [iconContainer.widthAnchor constraintEqualToConstant:LauncherIconSize];
     [NSLayoutConstraint activateConstraints:@[
-        [self.iconView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [self.iconView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [iconContainer.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [iconContainer.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:5.0],
         self.iconSizeConstraint,
-        [self.iconView.heightAnchor constraintEqualToAnchor:self.iconView.widthAnchor],
-        [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:2.0],
-        [self.nameLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-2.0],
-        [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconView.bottomAnchor constant:9.0]
+        [iconContainer.heightAnchor constraintEqualToAnchor:iconContainer.widthAnchor],
+        [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:8.0],
+        [self.nameLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8.0],
+        [self.nameLabel.topAnchor constraintEqualToAnchor:iconContainer.bottomAnchor constant:0.0]
     ]];
 }
 
 - (void)updateIconSize:(CGFloat)size {
     self.iconSizeConstraint.constant = size;
+    self.nameLabel.font = [NSFont systemFontOfSize:size >= 115 ? 14 : 13 weight:NSFontWeightRegular];
 }
 
 - (void)prepareForReuse {
@@ -890,20 +1013,24 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
     self.iconView.image = nil;
     self.nameLabel.stringValue = @"";
     self.iconView.alphaValue = 1.0;
-    self.itemView.keyboardSelected = NO;
-    [self.itemView setHovered:NO animated:NO];
+    [self.itemView resetFeedback];
 }
 
 - (void)configureWithApplication:(LauncherApplication *)application {
     self.iconView.image = application.icon ?: LauncherPlaceholderIcon();
     self.nameLabel.stringValue = application.name;
-    self.view.toolTip = application.name;
-    self.itemView.keyboardSelected = self.isSelected;
+    self.view.toolTip = application.usesPathIdentity ? application.URL.path : application.name;
+    self.itemView.selected = self.isSelected;
 }
 
 - (void)setSelected:(BOOL)selected {
     [super setSelected:selected];
-    self.itemView.keyboardSelected = selected;
+    self.itemView.selected = selected;
+}
+
+- (void)setHighlightState:(NSCollectionViewItemHighlightState)state {
+    [super setHighlightState:state];
+    self.itemView.pressed = state == NSCollectionViewItemHighlightForSelection || state == NSCollectionViewItemHighlightForDeselection;
 }
 
 - (NSRect)draggingFrameForSubview:(NSView *)subview {
@@ -981,10 +1108,9 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
     self.appNameLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.92];
     self.appNameLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
 
-    self.blockedCheckbox = [NSButton checkboxWithTitle:@"屏蔽" target:nil action:nil];
+    self.blockedCheckbox = [NSButton checkboxWithTitle:@"隐藏" target:nil action:nil];
     self.blockedCheckbox.translatesAutoresizingMaskIntoConstraints = NO;
     self.blockedCheckbox.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
-    self.blockedCheckbox.contentTintColor = [NSColor colorWithSRGBRed:0.45 green:0.72 blue:1.0 alpha:1.0];
 
     [self addSubview:self.appIconView];
     [self addSubview:self.appNameLabel];
@@ -1005,7 +1131,9 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 
 - (void)configureWithApplication:(LauncherApplication *)application blocked:(BOOL)blocked {
     self.appIconView.image = application.icon ?: LauncherPlaceholderIcon();
-    self.appNameLabel.stringValue = application.name;
+    self.appNameLabel.stringValue = application.usesPathIdentity
+        ? [NSString stringWithFormat:@"%@  ·  %@", application.name, application.URL.path] : application.name;
+    [self.blockedCheckbox setAccessibilityLabel:[@"隐藏 " stringByAppendingString:application.name]];
     self.blockedCheckbox.state = blocked ? NSControlStateValueOn : NSControlStateValueOff;
     self.toolTip = application.URL.path;
 }
@@ -1044,6 +1172,7 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 @property (strong) NSMutableSet<NSString *> *hiddenApplicationPaths;
 @property (strong) NSMutableSet<NSString *> *hiddenApplicationBundleIdentifiers;
 @property (copy) NSArray<NSString *> *applicationOrder;
+@property (strong) NSMutableSet<NSString *> *pathScopedBundleIdentifiers;
 @property (copy) NSString *reorderDragKey;
 @property BOOL reorderDragActive;
 @property (strong) NSMutableSet<NSString *> *loadingIconPaths;
@@ -1065,7 +1194,8 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 @property EventHotKeyRef hotKeyRegistration;
 @property NSInteger hotKeyChoice;
 @property BOOL reopenAfterDismissal;
-@property BOOL compactGrid;
+@property CGFloat compactGrid;
+@property CGFloat columnSpacing;
 @property NSInteger columns;
 @property NSInteger rows;
 @property NSInteger itemsPerPage;
@@ -1080,6 +1210,7 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 @property NSInteger pendingPage;
 @property BOOL isDismissing;
 @property BOOL launchInProgress;
+@property (copy) NSURL *slowLaunchURL;
 @property NSUInteger launchFeedbackToken;
 // One discovery job runs at a time. A dropped filesystem event sets needsFullApplicationScan.
 // pendingApplicationPaths holds the incremental paths until that job starts.
@@ -1088,6 +1219,18 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 @property BOOL needsFullApplicationScan;
 @property (strong) NSMutableSet<NSString *> *pendingApplicationPaths;
 @property FSEventStreamRef applicationEventStream;
+@property (copy) NSArray<NSString *> *watchedRoots;
+@property BOOL scanFailed;
+@property (strong) NSButton *emptyActionButton;
+@property (strong) NSButton *hiddenOnlyButton;
+@property (strong) NSButton *restoreButton;
+@property (strong) NSButton *undoButton;
+@property (strong) NSTextField *settingsEmptyLabel;
+@property (copy) NSSet<NSString *> *undoHiddenKeys;
+@property BOOL navigatingGrid;
+@property (strong) NSTextField *launchStatusLabel;
+@property (strong) LauncherApplication *transitionClick;
+@property NSPoint transitionClickPoint;
 @property NSTimeInterval lastFullApplicationScan;
 @property (strong) id keyMonitor;
 @property (strong) id scrollMonitor;
@@ -1115,6 +1258,9 @@ static CGImageRef LauncherCreateBlurredWallpaper(NSURL *URL, NSSize size) CF_RET
 - (void)mergeDiscoveredApplications:(NSArray<LauncherApplication *> *)applications placeholderIcon:(NSImage *)placeholderIcon;
 - (NSArray<NSURL *> *)applicationSearchRoots;
 - (NSArray<NSURL *> *)applicationURLs;
+- (void)startApplicationMonitoring;
+- (void)stopApplicationMonitoring;
+- (void)scheduleApplicationRefresh;
 - (void)recordApplicationPaths:(NSArray<NSString *> *)paths;
 - (void)refreshApplicationsIfNeeded;
 - (void)updateLayoutForFrame:(NSRect)frame;
@@ -1135,7 +1281,6 @@ static OSStatus LauncherHandleHotKey(EventHandlerCallRef handler, EventRef event
 
 static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *info, size_t count, void *eventPaths,
     const FSEventStreamEventFlags flags[], const FSEventStreamEventId eventIDs[]) {
-    (void)stream;
     (void)eventIDs;
     AppDelegate *delegate = (__bridge AppDelegate *)info;
     NSArray<NSString *> *paths = (__bridge NSArray *)eventPaths;
@@ -1146,14 +1291,15 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         rootPaths[root.path.stringByStandardizingPath] = canonical;
         rootPaths[canonical] = canonical;
     }
+    BOOL fullScan = NO;
+    BOOL rootChanged = NO;
     for (size_t index = 0; index < count; index++) {
+        if (flags[index] & kFSEventStreamEventFlagRootChanged) rootChanged = YES;
         if (flags[index] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged
             | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped)) {
-            delegate.needsFullApplicationScan = YES;
+            fullScan = YES;
         }
         NSString *path = paths[index].stringByStandardizingPath;
-        // A missing ~/Applications may require watching its parent. Ignore unrelated home changes
-        // using string comparisons, before resolving any paths or touching the filesystem.
         for (NSString *root in rootPaths) {
             NSString *prefix = [root stringByAppendingString:@"/"];
             if (![path isEqual:root] && ![path hasPrefix:prefix]) continue;
@@ -1165,11 +1311,23 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
                     foundApplication = YES;
                 }
             }
-            if (!foundApplication && (flags[index] & kFSEventStreamEventFlagItemIsDir)) delegate.needsFullApplicationScan = YES;
+            if (!foundApplication && (flags[index] & kFSEventStreamEventFlagItemIsDir)) fullScan = YES;
             break;
         }
     }
-    [delegate recordApplicationPaths:changes.allObjects];
+    if (!fullScan && !changes.count) return;
+    void (^enqueue)(void) = ^{
+        if (stream && stream != delegate.applicationEventStream) return;
+        if (stream && rootChanged) {
+            [delegate stopApplicationMonitoring];
+            [delegate startApplicationMonitoring];
+        }
+        if (fullScan) delegate.needsFullApplicationScan = YES;
+        [delegate.pendingApplicationPaths unionSet:changes];
+        [delegate scheduleApplicationRefresh];
+    };
+    if (NSThread.isMainThread) enqueue();
+    else dispatch_async(dispatch_get_main_queue(), enqueue);
 }
 
 @implementation AppDelegate
@@ -1181,6 +1339,8 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     self.hiddenApplicationPaths = [NSMutableSet setWithArray:savedHiddenPaths];
     NSArray<NSString *> *savedHiddenBundleIdentifiers = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"HiddenApplicationBundleIdentifiers"] ?: @[];
     self.hiddenApplicationBundleIdentifiers = [NSMutableSet setWithArray:savedHiddenBundleIdentifiers];
+    self.pathScopedBundleIdentifiers = [NSMutableSet setWithArray:
+        [NSUserDefaults.standardUserDefaults stringArrayForKey:LauncherCopyIdentifiersKey] ?: @[]];
     self.applicationOrder = [NSUserDefaults.standardUserDefaults stringArrayForKey:LauncherApplicationOrderDefaultsKey] ?: @[];
     self.loadingIconPaths = [NSMutableSet set];
     self.pendingIconApplications = [NSMutableDictionary dictionary];
@@ -1239,29 +1399,14 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     self.wallpaperView = wallpaperView;
     self.window.contentView = wallpaperView;
 
-    NSView *searchShadowView = [[NSView alloc] initWithFrame:NSZeroRect];
-    searchShadowView.translatesAutoresizingMaskIntoConstraints = NO;
-    searchShadowView.wantsLayer = YES;
-    searchShadowView.layer.cornerRadius = 17.0;
-    searchShadowView.layer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.16].CGColor;
-    searchShadowView.layer.shadowColor = NSColor.blackColor.CGColor;
-    searchShadowView.layer.shadowOpacity = 0.34;
-    searchShadowView.layer.shadowRadius = 18.0;
-    searchShadowView.layer.shadowOffset = NSMakeSize(0, -5.0);
-    [wallpaperView addSubview:searchShadowView];
-
     self.searchPill = [[LauncherSearchPillView alloc] initWithFrame:NSZeroRect];
     self.searchPill.translatesAutoresizingMaskIntoConstraints = NO;
-    self.searchPill.material = NSVisualEffectMaterialHUDWindow;
-    self.searchPill.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-    self.searchPill.state = NSVisualEffectStateActive;
     self.searchPill.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.searchPill.wantsLayer = YES;
-    self.searchPill.layer.cornerRadius = 17.0;
-    self.searchPill.layer.masksToBounds = YES;
+    self.searchPill.layer.cornerRadius = 9.0;
+    self.searchPill.layer.cornerCurve = kCACornerCurveContinuous;
     self.searchPill.layer.borderWidth = 1.0;
-    self.searchPill.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
-    self.searchPill.layer.backgroundColor = [NSColor colorWithWhite:0.04 alpha:0.13].CGColor;
+    [self updateSearchAppearance];
     [wallpaperView addSubview:self.searchPill];
 
     self.searchField = [[NSSearchField alloc] initWithFrame:NSZeroRect];
@@ -1270,23 +1415,33 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     self.searchField.bezeled = NO;
     self.searchField.drawsBackground = NO;
     self.searchField.focusRingType = NSFocusRingTypeNone;
-    self.searchField.font = [NSFont systemFontOfSize:17.0 weight:NSFontWeightRegular];
+    self.searchField.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightRegular];
     self.searchField.textColor = [NSColor colorWithWhite:1.0 alpha:0.96];
     self.searchField.alignment = NSTextAlignmentLeft;
-    self.searchField.controlSize = NSControlSizeLarge;
+    self.searchField.controlSize = NSControlSizeRegular;
     NSSearchFieldCell *searchCell = (NSSearchFieldCell *)self.searchField.cell;
     searchCell.alignment = NSTextAlignmentLeft;
-    searchCell.placeholderString = @"搜索应用名称、拼音或首字母";
+    searchCell.placeholderAttributedString = [[NSAttributedString alloc] initWithString:@"搜索"
+        attributes:@{NSForegroundColorAttributeName:[NSColor colorWithWhite:1 alpha:0.82],
+                     NSFontAttributeName:self.searchField.font}];
     searchCell.searchButtonCell = nil;
-    [self.searchField setAccessibilityLabel:searchCell.placeholderString];
+    self.searchField.toolTip = @"搜索应用名称、拼音或首字母  ⌘K";
+    [self.searchField setAccessibilityLabel:@"搜索应用名称、拼音或首字母"];
+    NSImageView *magnifier = [NSImageView imageViewWithImage:
+        [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil]];
+    magnifier.translatesAutoresizingMaskIntoConstraints = NO;
+    magnifier.contentTintColor = [NSColor colorWithWhite:1 alpha:0.85];
+    magnifier.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [self.searchPill addSubview:magnifier];
     [self.searchPill addSubview:self.searchField];
     self.searchPill.searchField = self.searchField;
 
-    NSImage *settingsImage = [NSImage imageWithSystemSymbolName:@"gearshape.fill" accessibilityDescription:@"设置"];
+    NSImage *settingsImage = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"设置"];
     self.settingsButton = [NSButton buttonWithImage:settingsImage target:self action:@selector(openSettings:)];
     self.settingsButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.settingsButton.bordered = NO;
-    self.settingsButton.bezelStyle = NSBezelStyleInline;
+    self.settingsButton.image = [settingsImage imageWithSymbolConfiguration:
+        [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightRegular]];
     self.settingsButton.imageScaling = NSImageScaleProportionallyDown;
     self.settingsButton.contentTintColor = [NSColor colorWithWhite:1.0 alpha:0.86];
     self.settingsButton.toolTip = @"启动器设置";
@@ -1298,6 +1453,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     self.rows = grid.rows;
     self.itemsPerPage = self.columns * self.rows;
     self.compactGrid = grid.compact;
+    self.columnSpacing = grid.columnSpacing;
 
     self.pageContainer = [[NSView alloc] initWithFrame:NSZeroRect];
     self.pageContainer.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1318,6 +1474,21 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     messageShadow.shadowOffset = NSMakeSize(0, -1);
     self.messageLabel.shadow = messageShadow;
     [wallpaperView addSubview:self.messageLabel];
+    self.messageLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.emptyActionButton = [NSButton buttonWithTitle:@"重新扫描" target:self action:@selector(resolveEmptyState:)];
+    self.emptyActionButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.emptyActionButton.hidden = YES;
+    [wallpaperView addSubview:self.emptyActionButton];
+
+    self.launchStatusLabel = [NSTextField labelWithString:@""];
+    self.launchStatusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.launchStatusLabel.alignment = NSTextAlignmentCenter;
+    self.launchStatusLabel.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+    self.launchStatusLabel.textColor = NSColor.whiteColor;
+    self.launchStatusLabel.shadow = messageShadow;
+    self.launchStatusLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    self.launchStatusLabel.hidden = YES;
+    [wallpaperView addSubview:self.launchStatusLabel];
 
     self.pageDots = [[LauncherPageDotsView alloc] initWithFrame:NSZeroRect];
     self.pageDots.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1334,41 +1505,53 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     self.gridCenterConstraint = [self.pageContainer.centerYAnchor constraintEqualToAnchor:wallpaperView.centerYAnchor constant:-5.0];
     self.searchWidthConstraint = [self.searchPill.widthAnchor constraintEqualToConstant:LauncherSearchFieldMaxWidth];
     [NSLayoutConstraint activateConstraints:@[
-        [searchShadowView.centerXAnchor constraintEqualToAnchor:wallpaperView.centerXAnchor],
-        [searchShadowView.centerYAnchor constraintEqualToAnchor:self.searchPill.centerYAnchor],
-        [searchShadowView.widthAnchor constraintEqualToAnchor:self.searchPill.widthAnchor],
-        [searchShadowView.heightAnchor constraintEqualToAnchor:self.searchPill.heightAnchor],
-        [self.searchPill.topAnchor constraintEqualToAnchor:wallpaperView.topAnchor constant:54.0],
+        [self.searchPill.topAnchor constraintEqualToAnchor:wallpaperView.topAnchor constant:35.0],
         [self.searchPill.centerXAnchor constraintEqualToAnchor:wallpaperView.centerXAnchor],
         self.searchWidthConstraint,
-        [self.searchPill.heightAnchor constraintEqualToConstant:52.0],
-        [self.searchField.leadingAnchor constraintEqualToAnchor:self.searchPill.leadingAnchor constant:22.0],
-        [self.searchField.trailingAnchor constraintEqualToAnchor:self.searchPill.trailingAnchor constant:-22.0],
-        [self.searchField.centerYAnchor constraintEqualToAnchor:self.searchPill.centerYAnchor],
-        [self.searchField.heightAnchor constraintEqualToConstant:26.0],
-        [self.settingsButton.topAnchor constraintEqualToAnchor:wallpaperView.topAnchor constant:38.0],
-        [self.settingsButton.trailingAnchor constraintEqualToAnchor:wallpaperView.trailingAnchor constant:-42.0],
-        [self.settingsButton.widthAnchor constraintEqualToConstant:44.0],
-        [self.settingsButton.heightAnchor constraintEqualToConstant:44.0],
+        [self.searchPill.heightAnchor constraintEqualToConstant:31.0],
+        [magnifier.leadingAnchor constraintEqualToAnchor:self.searchPill.leadingAnchor constant:10],
+        [magnifier.centerYAnchor constraintEqualToAnchor:self.searchPill.centerYAnchor],
+        [magnifier.widthAnchor constraintEqualToConstant:15],
+        [magnifier.heightAnchor constraintEqualToConstant:15],
+        [self.searchField.leadingAnchor constraintEqualToAnchor:magnifier.trailingAnchor constant:4],
+        [self.searchField.trailingAnchor constraintEqualToAnchor:self.searchPill.trailingAnchor constant:-6],
+        [self.searchField.centerYAnchor constraintEqualToAnchor:self.searchPill.centerYAnchor constant:2],
+        [self.searchField.heightAnchor constraintEqualToConstant:22.0],
+        [self.settingsButton.centerYAnchor constraintEqualToAnchor:self.searchPill.centerYAnchor],
+        [self.settingsButton.trailingAnchor constraintEqualToAnchor:wallpaperView.trailingAnchor constant:-26.0],
+        [self.settingsButton.widthAnchor constraintEqualToConstant:40.0],
+        [self.settingsButton.heightAnchor constraintEqualToConstant:40.0],
         [self.pageContainer.centerXAnchor constraintEqualToAnchor:wallpaperView.centerXAnchor],
         self.gridCenterConstraint,
         self.gridWidthConstraint,
         self.gridHeightConstraint,
         [self.messageLabel.centerXAnchor constraintEqualToAnchor:wallpaperView.centerXAnchor],
         [self.messageLabel.centerYAnchor constraintEqualToAnchor:wallpaperView.centerYAnchor],
+        [self.messageLabel.widthAnchor constraintLessThanOrEqualToAnchor:wallpaperView.widthAnchor constant:-60],
+        [self.emptyActionButton.centerXAnchor constraintEqualToAnchor:wallpaperView.centerXAnchor],
+        [self.emptyActionButton.topAnchor constraintEqualToAnchor:self.messageLabel.bottomAnchor constant:14],
+        [self.launchStatusLabel.centerXAnchor constraintEqualToAnchor:wallpaperView.centerXAnchor],
+        [self.launchStatusLabel.widthAnchor constraintLessThanOrEqualToAnchor:wallpaperView.widthAnchor constant:-60],
+        [self.launchStatusLabel.bottomAnchor constraintEqualToAnchor:wallpaperView.bottomAnchor constant:-50],
         [self.pageDots.centerXAnchor constraintEqualToAnchor:wallpaperView.centerXAnchor],
-        [self.pageDots.bottomAnchor constraintEqualToAnchor:wallpaperView.bottomAnchor constant:-30.0],
-        [self.pageDots.heightAnchor constraintEqualToConstant:18.0]
+        [self.pageDots.bottomAnchor constraintEqualToAnchor:wallpaperView.bottomAnchor constant:-24.0],
+        [self.pageDots.heightAnchor constraintEqualToConstant:24.0]
     ]];
     [self updateLayoutForFrame:frame];
     [wallpaperView refreshForScreen:screen];
 }
 
 - (void)showLauncher {
-    if (self.isDismissing || self.window.isVisible) return;
+    if (self.isDismissing) {
+        self.reopenAfterDismissal = YES;
+        return;
+    }
+    if (self.window.isVisible) return;
 
+    self.navigatingGrid = NO;
     self.searchField.stringValue = @"";
     self.settingsBackdrop.hidden = YES;
+    self.undoHiddenKeys = nil;
     self.settingsSearchField.stringValue = @"";
     [self applyLauncherFilter];
 
@@ -1383,13 +1566,14 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         self.window.animator.alphaValue = 1.0;
     } completionHandler:nil];
     [self.window makeFirstResponder:self.searchField];
+    [self startApplicationMonitoring];
     [self refreshApplicationsIfNeeded];
     [self loadIconsForApplications:self.pageApplications];
     [self.wallpaperView refreshForScreen:self.window.screen];
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
-    if (!flag) [self showLauncher];
+    if (!flag || self.isDismissing) [self showLauncher];
     return YES;
 }
 
@@ -1416,6 +1600,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     }
     [self.window makeKeyAndOrderFront:nil];
     [self activateLauncherApplication];
+    self.navigatingGrid = NO;
     [self.window makeFirstResponder:self.settingsBackdrop.hidden ? self.searchField : self.settingsSearchField];
 }
 
@@ -1446,20 +1631,34 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     [self screenParametersDidChange:notification];
 }
 
+- (void)updateSearchAppearance {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    BOOL highContrast = workspace.accessibilityDisplayShouldIncreaseContrast;
+    BOOL opaque = highContrast || workspace.accessibilityDisplayShouldReduceTransparency;
+    self.searchPill.layer.borderColor = [NSColor colorWithWhite:1 alpha:highContrast ? 0.95 : 0.36].CGColor;
+    self.searchPill.layer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:opaque ? 1 : 0.23].CGColor;
+}
+
 - (void)backgroundSettingsDidChange:(NSNotification *)notification {
-    (void)notification;
     [self.wallpaperView refreshForScreen:self.window.screen];
+    if ([notification.name isEqualToString:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification]) {
+        [self updateSearchAppearance];
+        for (LauncherCollectionItem *item in self.collectionView.visibleItems) {
+            [item.itemView refreshFeedbackAnimated:NO];
+        }
+    }
 }
 
 - (void)updateLayoutForFrame:(NSRect)frame {
     LauncherGridGeometry grid = LauncherGridForSize(frame.size);
     NSInteger anchor = self.selectedApplicationIndex >= 0 ? self.selectedApplicationIndex : self.currentPage * MAX(1, self.itemsPerPage);
-    BOOL metricsChanged = self.compactGrid != grid.compact;
+    BOOL metricsChanged = self.compactGrid != grid.compact || self.columnSpacing != grid.columnSpacing;
     BOOL changed = metricsChanged || self.columns != grid.columns || self.rows != grid.rows;
     self.columns = grid.columns;
     self.rows = grid.rows;
     self.itemsPerPage = grid.columns * grid.rows;
     self.compactGrid = grid.compact;
+    self.columnSpacing = grid.columnSpacing;
     self.gridWidthConstraint.constant = grid.size.width;
     // Extend the clipping area above the first row while keeping the grid in place.
     self.gridHeightConstraint.constant = grid.size.height + LauncherGridTopInset;
@@ -1494,7 +1693,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     LauncherGridMetrics metrics = LauncherMetricsForGrid(self.compactGrid);
     NSCollectionViewFlowLayout *layout = (NSCollectionViewFlowLayout *)view.collectionViewLayout;
     layout.itemSize = metrics.itemSize;
-    layout.minimumInteritemSpacing = metrics.columnSpacing;
+    layout.minimumInteritemSpacing = self.columnSpacing;
     layout.minimumLineSpacing = metrics.rowSpacing;
     layout.sectionInset = NSEdgeInsetsMake(LauncherGridTopInset, 0.0, 0.0, 0.0);
     for (LauncherCollectionItem *item in view.visibleItems) [item updateIconSize:metrics.iconSize];
@@ -1545,7 +1744,9 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     panel.state = NSVisualEffectStateActive;
     panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     panel.wantsLayer = YES;
-    panel.layer.cornerRadius = 22.0;
+    panel.layer.cornerRadius = 20.0;
+    panel.layer.cornerCurve = kCACornerCurveContinuous;
+    panel.layer.backgroundColor = [NSColor colorWithSRGBRed:0.13 green:0.14 blue:0.17 alpha:0.97].CGColor;
     panel.layer.masksToBounds = YES;
     panel.layer.borderWidth = 1.0;
     panel.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.17].CGColor;
@@ -1553,17 +1754,17 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 
     NSTextField *titleLabel = [NSTextField labelWithString:@"启动器设置"];
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    titleLabel.font = [NSFont systemFontOfSize:21.0 weight:NSFontWeightSemibold];
+    titleLabel.font = [NSFont systemFontOfSize:19.0 weight:NSFontWeightSemibold];
     titleLabel.textColor = NSColor.whiteColor;
     [panel addSubview:titleLabel];
 
-    NSTextField *subtitleLabel = [NSTextField labelWithString:@"勾选要从启动器和搜索结果中隐藏的应用"];
+    NSTextField *subtitleLabel = [NSTextField labelWithString:@"隐藏的应用不会出现在启动台和搜索结果中"];
     subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     subtitleLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
     subtitleLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.55];
     [panel addSubview:subtitleLabel];
 
-    self.settingsSummaryLabel = [NSTextField labelWithString:@"已屏蔽 0 个应用"];
+    self.settingsSummaryLabel = [NSTextField labelWithString:@"已隐藏 0 个应用"];
     self.settingsSummaryLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.settingsSummaryLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
     self.settingsSummaryLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.62];
@@ -1606,8 +1807,8 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     self.settingsTableView.headerView = nil;
     self.settingsTableView.dataSource = self;
     self.settingsTableView.delegate = self;
-    self.settingsTableView.rowHeight = 54.0;
-    self.settingsTableView.intercellSpacing = NSMakeSize(0, 4.0);
+    self.settingsTableView.rowHeight = 47.0;
+    self.settingsTableView.intercellSpacing = NSMakeSize(0, 2.0);
     self.settingsTableView.backgroundColor = NSColor.clearColor;
     self.settingsTableView.gridStyleMask = NSTableViewGridNone;
     self.settingsTableView.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
@@ -1616,15 +1817,32 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     settingsScrollView.translatesAutoresizingMaskIntoConstraints = NO;
     settingsScrollView.documentView = self.settingsTableView;
     settingsScrollView.drawsBackground = NO;
+    settingsScrollView.wantsLayer = YES;
+    settingsScrollView.layer.cornerRadius = 12;
+    settingsScrollView.layer.masksToBounds = YES;
+    settingsScrollView.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.055].CGColor;
     settingsScrollView.borderType = NSNoBorder;
     settingsScrollView.hasVerticalScroller = YES;
     settingsScrollView.autohidesScrollers = YES;
     [panel addSubview:settingsScrollView];
 
-    NSButton *showAllButton = [NSButton buttonWithTitle:@"全部显示" target:self action:@selector(showAllApplications:)];
+    self.settingsEmptyLabel = [NSTextField labelWithString:@"没有匹配的应用"];
+    self.settingsEmptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.settingsEmptyLabel.textColor = NSColor.secondaryLabelColor;
+    self.settingsEmptyLabel.hidden = YES;
+    [panel addSubview:self.settingsEmptyLabel];
+    self.hiddenOnlyButton = [NSButton checkboxWithTitle:@"仅看已隐藏" target:self action:@selector(toggleHiddenFilter:)];
+    self.hiddenOnlyButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [panel addSubview:self.hiddenOnlyButton];
+    NSButton *showAllButton = [NSButton buttonWithTitle:@"恢复全部隐藏应用" target:self action:@selector(showAllApplications:)];
+    self.restoreButton = showAllButton;
     showAllButton.translatesAutoresizingMaskIntoConstraints = NO;
     showAllButton.bezelStyle = NSBezelStyleRounded;
     [panel addSubview:showAllButton];
+    self.undoButton = [NSButton buttonWithTitle:@"撤销" target:self action:@selector(undoRestore:)];
+    self.undoButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.undoButton.hidden = YES;
+    [panel addSubview:self.undoButton];
 
     NSButton *doneButton = [NSButton buttonWithTitle:@"完成" target:self action:@selector(closeSettings:)];
     doneButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1668,7 +1886,14 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         [settingsScrollView.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-20.0],
         [settingsScrollView.topAnchor constraintEqualToAnchor:self.settingsSearchField.bottomAnchor constant:14.0],
         [settingsScrollView.bottomAnchor constraintEqualToAnchor:showAllButton.topAnchor constant:-18.0],
-        [showAllButton.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:24.0],
+        [self.settingsEmptyLabel.centerXAnchor constraintEqualToAnchor:settingsScrollView.centerXAnchor],
+        [self.settingsEmptyLabel.centerYAnchor constraintEqualToAnchor:settingsScrollView.centerYAnchor],
+        [self.hiddenOnlyButton.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:24],
+        [self.hiddenOnlyButton.centerYAnchor constraintEqualToAnchor:showAllButton.centerYAnchor],
+        [showAllButton.leadingAnchor constraintEqualToAnchor:self.hiddenOnlyButton.trailingAnchor constant:16.0],
+        [self.undoButton.leadingAnchor constraintEqualToAnchor:showAllButton.trailingAnchor constant:8],
+        [self.undoButton.centerYAnchor constraintEqualToAnchor:showAllButton.centerYAnchor],
+        [self.undoButton.trailingAnchor constraintLessThanOrEqualToAnchor:doneButton.leadingAnchor constant:-8],
         [showAllButton.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-22.0],
         [doneButton.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-24.0],
         [doneButton.centerYAnchor constraintEqualToAnchor:showAllButton.centerYAnchor],
@@ -1692,10 +1917,14 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         AppDelegate *strongSelf = weakSelf;
         if (strongSelf == nil) return;
-        NSDictionary *applications = LauncherReadApplications([strongSelf applicationURLs], known);
+        NSArray *urls = [strongSelf applicationURLs];
+        NSDictionary *applications = urls ? LauncherReadApplications(urls, known) : known;
         NSArray *sorted = LauncherSortedApplications(applications);
         dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL wasFailed = weakSelf.scanFailed;
+            weakSelf.scanFailed = urls == nil;
             [weakSelf finishApplicationDiscovery:sorted];
+            if ((wasFailed || !urls || !sorted.count) && weakSelf.window.isVisible) [weakSelf applyLauncherFilterPreservingSelection:YES];
         });
     });
 }
@@ -1726,10 +1955,12 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     NSDictionary<NSString *, LauncherApplication *> *known = self.applicationsByPath;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSArray *roots = [weakSelf applicationSearchRoots];
         NSMutableDictionary *applications = [known mutableCopy];
         for (NSString *path in paths) {
             @autoreleasepool {
-                LauncherApplication *application = LauncherReadApplication([NSURL fileURLWithPath:path], known[path]);
+                NSURL *url = [NSURL fileURLWithPath:path];
+                LauncherApplication *application = LauncherIsDiscoverableURL(url, roots) ? LauncherReadApplication(url, known[path]) : nil;
                 if (application != nil) applications[path] = application;
                 else [applications removeObjectForKey:path];
             }
@@ -1744,7 +1975,6 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 - (void)finishApplicationDiscovery:(NSArray<LauncherApplication *> *)applications {
     BOOL changed = ![self.allApplications isEqualToArray:applications];
     if (changed) [self mergeDiscoveredApplications:applications placeholderIcon:LauncherPlaceholderIcon()];
-    if (self.hiddenApplicationPaths.count > 0) [self migrateHiddenApplicationPaths];
     self.finishedLoading = YES;
     self.discoveryInProgress = NO;
     self.settingsButton.enabled = YES;
@@ -1752,7 +1982,6 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         self.messageLabel.hidden = YES;
         if (!self.settingsBackdrop.hidden) {
             [self updateSettingsSearch];
-            [self updateSettingsSummary];
         }
         [self applyLauncherFilterPreservingSelection:YES];
     }
@@ -1775,6 +2004,58 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     }
     self.applicationsByPath = applicationsByPath;
     self.allApplications = applications;
+    [self reconcileApplicationIdentities];
+}
+
+// Once siblings have independent preferences, a temporary absence (including
+// an update) must never promote one copy's path back to a shared identifier.
+- (void)reconcileApplicationIdentities {
+    NSMutableDictionary<NSString *, NSMutableArray *> *groups = [NSMutableDictionary dictionary];
+    for (LauncherApplication *app in self.allApplications) {
+        NSString *identifier = app.bundleIdentifier;
+        if (!identifier.length) continue;
+        if (!groups[identifier]) groups[identifier] = [NSMutableArray array];
+        [groups[identifier] addObject:app];
+    }
+    if (!self.pathScopedBundleIdentifiers) self.pathScopedBundleIdentifiers = [NSMutableSet set];
+    NSUInteger previousCount = self.pathScopedBundleIdentifiers.count;
+    NSSet *savedOrder = [NSSet setWithArray:self.applicationOrder ?: @[]];
+    NSMutableDictionary *replacements = [NSMutableDictionary dictionary];
+    BOOL hiddenChanged = NO;
+    for (NSString *identifier in groups) {
+        NSArray<LauncherApplication *> *copies = groups[identifier];
+        NSString *path = copies.firstObject.URL.path;
+        // 1.5.8 stored paths but did not remember which identifiers had copies.
+        if (copies.count > 1 || [self.hiddenApplicationPaths containsObject:path]
+            || [savedOrder containsObject:[@"path:" stringByAppendingString:path]]) {
+            [self.pathScopedBundleIdentifiers addObject:identifier];
+        }
+        BOOL byPath = [self.pathScopedBundleIdentifiers containsObject:identifier];
+        BOOL sharedHidden = byPath && [self.hiddenApplicationBundleIdentifiers containsObject:identifier];
+        NSString *sharedKey = [@"id:" stringByAppendingString:identifier];
+        NSMutableArray *paths = [NSMutableArray array];
+        for (LauncherApplication *app in copies) {
+            app.usesPathIdentity = byPath;
+            if (byPath) [paths addObject:LauncherOrderKey(app)];
+            if (sharedHidden) [self.hiddenApplicationPaths addObject:app.URL.path];
+        }
+        if (byPath && [savedOrder containsObject:sharedKey]) replacements[sharedKey] = paths;
+        if (sharedHidden) {
+            [self.hiddenApplicationBundleIdentifiers removeObject:identifier];
+            hiddenChanged = YES;
+        }
+    }
+    if (self.pathScopedBundleIdentifiers.count != previousCount && NSBundle.mainBundle.bundleIdentifier.length) {
+        [NSUserDefaults.standardUserDefaults setObject:self.pathScopedBundleIdentifiers.allObjects forKey:LauncherCopyIdentifiersKey];
+    }
+    if (hiddenChanged) [self persistHiddenApplications];
+    if (!replacements.count) return;
+    NSMutableOrderedSet *order = [NSMutableOrderedSet orderedSet];
+    for (NSString *key in self.applicationOrder) [order addObjectsFromArray:replacements[key] ?: @[key]];
+    if (![order.array isEqual:self.applicationOrder]) {
+        self.applicationOrder = order.array;
+        [self persistApplicationOrder];
+    }
 }
 
 #pragma mark Icons
@@ -1962,6 +2243,8 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     NSMutableArray<NSURL *> *foundApplications = [NSMutableArray array];
     NSMutableSet<NSString *> *seenPaths = [NSMutableSet set];
     NSMutableSet *seenResourceIdentifiers = [NSMutableSet set];
+    BOOL readable = NO;
+    __block BOOL hadError = NO;
 
     for (NSURL *root in roots) {
         BOOL isDirectory = NO;
@@ -1973,8 +2256,10 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
             errorHandler:^BOOL(NSURL *url, NSError *error) {
                 (void)url;
                 (void)error;
+                hadError = YES;
                 return YES;
             }];
+        if (enumerator != nil) readable = YES;
         for (NSURL *URL in enumerator) {
             if (![URL.pathExtension.lowercaseString isEqualToString:@"app"]) continue;
             NSNumber *isAppDirectory = nil;
@@ -1992,7 +2277,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
             [foundApplications addObject:standardURL];
         }
     }
-    return foundApplications;
+    return !readable || (hadError && !foundApplications.count) ? nil : foundApplications;
 }
 
 - (NSArray<NSURL *> *)applicationSearchRoots {
@@ -2003,21 +2288,34 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     ];
 }
 
+- (void)stopApplicationMonitoring {
+    if (self.applicationEventStream == NULL) return;
+    FSEventStreamStop(self.applicationEventStream);
+    FSEventStreamInvalidate(self.applicationEventStream);
+    FSEventStreamRelease(self.applicationEventStream);
+    self.applicationEventStream = NULL;
+}
+
 - (void)startApplicationMonitoring {
-    // FSEvents already reports the application directories. A live Spotlight query
-    // would keep indexing the same folders for the whole time the app is open.
+    // Recheck missing roots on reopen without ever monitoring the entire home directory.
     NSMutableArray<NSString *> *watchPaths = [NSMutableArray array];
     for (NSURL *root in [self applicationSearchRoots]) {
-        NSString *path = root.path;
-        if (![NSFileManager.defaultManager fileExistsAtPath:path]) path = path.stringByDeletingLastPathComponent;
-        if (![watchPaths containsObject:path]) [watchPaths addObject:path];
+        BOOL directory = NO;
+        if ([NSFileManager.defaultManager fileExistsAtPath:root.path isDirectory:&directory] && directory)
+            [watchPaths addObject:root.path];
     }
+    if (self.applicationEventStream && [self.watchedRoots isEqual:watchPaths]) return;
+    if (self.watchedRoots && ![self.watchedRoots isEqual:watchPaths]) self.needsFullApplicationScan = YES;
+    [self stopApplicationMonitoring];
+    self.watchedRoots = watchPaths;
+    if (!watchPaths.count) return;
     FSEventStreamContext context = {0, (__bridge void *)self, NULL, NULL, NULL};
     self.applicationEventStream = FSEventStreamCreate(NULL, LauncherApplicationFilesChanged, &context,
         (__bridge CFArrayRef)watchPaths, kFSEventStreamEventIdSinceNow, 1.0,
         kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot);
     if (self.applicationEventStream != NULL) {
-        FSEventStreamSetDispatchQueue(self.applicationEventStream, dispatch_get_main_queue());
+        FSEventStreamSetDispatchQueue(self.applicationEventStream,
+            dispatch_queue_create("com.leon.maclauncher.events", DISPATCH_QUEUE_SERIAL));
         if (!FSEventStreamStart(self.applicationEventStream)) {
             FSEventStreamInvalidate(self.applicationEventStream);
             FSEventStreamRelease(self.applicationEventStream);
@@ -2041,12 +2339,12 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 
 - (void)openSettings:(id)sender {
     if (!self.finishedLoading) return;
+    [self clearHover];
     self.trackpadOffset = NSZeroPoint;
     self.trackpadPageTurned = NO;
     self.settingsSearchField.stringValue = @"";
-    self.settingsApplications = self.allApplications;
-    [self.settingsTableView reloadData];
-    [self updateSettingsSummary];
+    self.hiddenOnlyButton.state = NSControlStateValueOff;
+    [self updateSettingsSearch];
     self.settingsBackdrop.hidden = NO;
     [self loadIconsForApplications:self.settingsApplications];
     [self.window makeFirstResponder:self.settingsSearchField];
@@ -2054,7 +2352,9 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 
 - (void)closeSettings:(id)sender {
     self.settingsBackdrop.hidden = YES;
+    self.undoHiddenKeys = nil;
     self.settingsSearchField.stringValue = @"";
+    self.navigatingGrid = NO;
     [self applyLauncherFilterPreservingSelection:YES];
     [self.window makeFirstResponder:self.searchField];
 }
@@ -2097,35 +2397,49 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     }
 }
 
+- (void)setApplication:(LauncherApplication *)app hidden:(BOOL)hidden {
+    if (!app.usesPathIdentity && app.bundleIdentifier.length) {
+        if (hidden) [self.hiddenApplicationBundleIdentifiers addObject:app.bundleIdentifier];
+        else [self.hiddenApplicationBundleIdentifiers removeObject:app.bundleIdentifier];
+    } else if (hidden && app.URL.path.length) {
+        [self.hiddenApplicationPaths addObject:app.URL.path];
+    }
+    if (!hidden && app.URL.path) [self.hiddenApplicationPaths removeObject:app.URL.path];
+}
+
 - (void)showAllApplications:(id)sender {
-    [self.hiddenApplicationPaths removeAllObjects];
-    [self.hiddenApplicationBundleIdentifiers removeAllObjects];
+    NSMutableSet *restored = [NSMutableSet set];
+    for (LauncherApplication *app in self.settingsApplications) {
+        if (![self isApplicationHidden:app]) continue;
+        [restored addObject:LauncherOrderKey(app)];
+        [self setApplication:app hidden:NO];
+    }
+    if (!restored.count) return;
+    self.undoHiddenKeys = restored;
     [self persistHiddenApplications];
-    [self.settingsTableView reloadData];
-    [self updateSettingsSummary];
+    [self updateSettingsSearch];
+}
+
+- (void)undoRestore:(id)sender {
+    for (LauncherApplication *app in self.allApplications) {
+        if ([self.undoHiddenKeys containsObject:LauncherOrderKey(app)]) [self setApplication:app hidden:YES];
+    }
+    self.undoHiddenKeys = nil;
+    [self persistHiddenApplications];
+    [self updateSettingsSearch];
 }
 
 - (void)settingsCheckboxChanged:(NSButton *)sender {
     NSInteger row = sender.tag;
     if (row < 0 || (NSUInteger)row >= self.settingsApplications.count) return;
-    LauncherApplication *application = self.settingsApplications[row];
-    if (sender.state == NSControlStateValueOn) {
-        if (application.bundleIdentifier.length > 0) {
-            [self.hiddenApplicationBundleIdentifiers addObject:application.bundleIdentifier];
-        } else if (application.URL.path.length > 0) {
-            [self.hiddenApplicationPaths addObject:application.URL.path];
-        }
-    } else {
-        [self.hiddenApplicationPaths removeObject:application.URL.path];
-        if (application.bundleIdentifier.length > 0) {
-            [self.hiddenApplicationBundleIdentifiers removeObject:application.bundleIdentifier];
-        }
-    }
+    self.undoHiddenKeys = nil;
+    [self setApplication:self.settingsApplications[row] hidden:(sender.state == NSControlStateValueOn)];
     [self persistHiddenApplications];
-    [self updateSettingsSummary];
+    [self updateSettingsSearch];
 }
 
 - (void)persistHiddenApplications {
+    if (NSBundle.mainBundle.bundleIdentifier.length == 0) return;
     [NSUserDefaults.standardUserDefaults setObject:self.hiddenApplicationPaths.allObjects forKey:@"HiddenApplicationPaths"];
     [NSUserDefaults.standardUserDefaults setObject:self.hiddenApplicationBundleIdentifiers.allObjects forKey:@"HiddenApplicationBundleIdentifiers"];
 }
@@ -2141,31 +2455,12 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 }
 
 - (BOOL)isApplicationHidden:(LauncherApplication *)application {
-    if (application.bundleIdentifier.length > 0
+    if (!application.usesPathIdentity && application.bundleIdentifier.length > 0
         && [self.hiddenApplicationBundleIdentifiers containsObject:application.bundleIdentifier]) {
         return YES;
     }
     return application.URL.path.length > 0
         && [self.hiddenApplicationPaths containsObject:application.URL.path];
-}
-
-- (void)migrateHiddenApplicationPaths {
-    NSMutableSet<NSString *> *existingPaths = [NSMutableSet set];
-    for (NSString *path in self.hiddenApplicationPaths.copy) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
-            [existingPaths addObject:path];
-        }
-    }
-    self.hiddenApplicationPaths = existingPaths;
-
-    for (LauncherApplication *application in self.allApplications) {
-        if (application.bundleIdentifier.length > 0
-            && [self.hiddenApplicationPaths containsObject:application.URL.path]) {
-            [self.hiddenApplicationBundleIdentifiers addObject:application.bundleIdentifier];
-            [self.hiddenApplicationPaths removeObject:application.URL.path];
-        }
-    }
-    [self persistHiddenApplications];
 }
 
 - (void)updateSettingsSummary {
@@ -2176,15 +2471,38 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     if (self.allApplications == nil) {
         hiddenCount = self.hiddenApplicationPaths.count + self.hiddenApplicationBundleIdentifiers.count;
     }
-    self.settingsSummaryLabel.stringValue = [NSString stringWithFormat:@"已屏蔽 %lu 个应用", (unsigned long)hiddenCount];
+    self.settingsSummaryLabel.stringValue = [NSString stringWithFormat:@"已隐藏 %lu 个应用", (unsigned long)hiddenCount];
+    NSUInteger matches = 0;
+    for (LauncherApplication *app in self.settingsApplications) if ([self isApplicationHidden:app]) matches++;
+    BOOL filtered = LauncherNormalizedSearch(self.settingsSearchField.stringValue).length > 0;
+    self.restoreButton.enabled = matches > 0;
+    self.restoreButton.title = [NSString stringWithFormat:@"%@（%lu）", filtered ? @"恢复匹配项" : @"恢复全部", (unsigned long)matches];
+    self.undoButton.hidden = !self.undoHiddenKeys.count;
+    self.undoButton.toolTip = [NSString stringWithFormat:@"撤销上次恢复的 %lu 个应用", (unsigned long)self.undoHiddenKeys.count];
+}
+
+- (void)toggleHiddenFilter:(id)sender {
+    [self updateSettingsSearch];
 }
 
 - (void)updateSettingsSearch {
-    self.settingsApplications = LauncherRankedApplications(self.allApplications, self.settingsSearchField.stringValue);
+    NSArray *apps = LauncherRankedApplications(self.allApplications, self.settingsSearchField.stringValue);
+    BOOL hiddenOnly = self.hiddenOnlyButton.state == NSControlStateValueOn;
+    if (hiddenOnly) {
+        apps = [apps filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LauncherApplication *app, NSDictionary *bindings) {
+            (void)bindings;
+            return [self isApplicationHidden:app];
+        }]];
+    }
+    self.settingsApplications = apps;
     [self.settingsTableView reloadData];
+    self.settingsEmptyLabel.hidden = apps.count > 0;
+    self.settingsEmptyLabel.stringValue = hiddenOnly ? @"没有匹配的隐藏应用" : @"没有匹配的应用";
+    [self updateSettingsSummary];
 }
 
 - (void)applyLauncherFilter {
+    [self clearHover];
     [self applyLauncherFilterPreservingSelection:NO];
 }
 
@@ -2213,6 +2531,8 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         if (index != NSNotFound) {
             self.selectedApplicationIndex = (NSInteger)index;
             page = self.selectedApplicationIndex / self.itemsPerPage;
+        } else {
+            self.selectedApplicationIndex = -1;
         }
     }
     [self showPage:page];
@@ -2223,6 +2543,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         [self updateSettingsSearch];
         return;
     }
+    self.navigatingGrid = NO;
     [self applyLauncherFilter];
 }
 
@@ -2280,13 +2601,13 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     [self.collectionView layoutSubtreeIfNeeded];
     self.pageTransitionInProgress = YES;
     NSUInteger generation = self.pageTransitionGeneration;
-    CGFloat distance = self.pageContainer.bounds.size.width + LauncherMetricsForGrid(self.compactGrid).columnSpacing;
+    CGFloat distance = self.pageContainer.bounds.size.width + self.columnSpacing;
     CATransform3D incomingStart = CATransform3DMakeTranslation(direction * distance, 0.0, 0.0);
     CATransform3D outgoingEnd = CATransform3DMakeTranslation(-direction * distance, 0.0, 0.0);
     CABasicAnimation *incomingAnimation = [CABasicAnimation animationWithKeyPath:@"transform"];
     incomingAnimation.fromValue = [NSValue valueWithCATransform3D:incomingStart];
     incomingAnimation.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
-    incomingAnimation.duration = 0.32;
+    incomingAnimation.duration = 0.18;
     incomingAnimation.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :0.72 :0.18 :1.0];
     CABasicAnimation *outgoingAnimation = [incomingAnimation copy];
     outgoingAnimation.fromValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
@@ -2327,6 +2648,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         outgoing = self.collectionView;
         self.collectionView = self.spareCollectionView ?: [self makeCollectionView];
         self.spareCollectionView = nil;
+        outgoing.selectionIndexPaths = [NSSet set];
         [self installCollectionView:self.collectionView];
         self.outgoingCollectionView = outgoing;
     }
@@ -2341,14 +2663,51 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     if (self.selectedApplicationIndex >= 0 && (self.selectedApplicationIndex < start || self.selectedApplicationIndex >= start + length)) {
         self.selectedApplicationIndex = length > 0 ? start : -1;
     }
-    if (pageChanged) [self.collectionView reloadData];
+    if (pageChanged) {
+        [self clearHover];
+        [self.collectionView reloadData];
+    }
     [self restoreCollectionSelection];
     [self.pageDots updateWithPageCount:pageCount currentPage:target];
-    if (self.finishedLoading) {
-        self.messageLabel.stringValue = count == 0 ? @"没有找到应用" : @"";
-        self.messageLabel.hidden = count > 0;
-    }
+    if (self.finishedLoading) [self updateEmptyState];
     if (animate) [self animatePageTransitionInDirection:direction outgoing:outgoing];
+}
+
+- (void)updateEmptyState {
+    self.messageLabel.hidden = self.filteredApplications.count > 0;
+    self.emptyActionButton.hidden = YES;
+    if (self.filteredApplications.count) return;
+    NSString *query = LauncherNormalizedSearch(self.searchField.stringValue);
+    if (!self.allApplications.count) {
+        self.messageLabel.stringValue = self.scanFailed ? @"无法读取应用程序，请检查目录访问权限" : @"应用程序目录中没有可用的应用";
+        self.emptyActionButton.title = @"重新扫描";
+    } else if (!query.length) {
+        self.messageLabel.stringValue = @"所有应用均已隐藏";
+        self.emptyActionButton.title = @"管理隐藏应用";
+    } else {
+        NSUInteger hidden = LauncherRankedApplications(self.allApplications, query).count;
+        if (!hidden) {
+            self.messageLabel.stringValue = [NSString stringWithFormat:@"未找到「%@」，试试其他名称或拼音", query];
+            return;
+        }
+        self.messageLabel.stringValue = [NSString stringWithFormat:@"有 %lu 个匹配的应用已隐藏", (unsigned long)hidden];
+        self.emptyActionButton.title = @"查看隐藏应用";
+    }
+    self.emptyActionButton.hidden = NO;
+}
+
+- (void)resolveEmptyState:(id)sender {
+    if (!self.allApplications.count) {
+        self.emptyActionButton.hidden = YES;
+        self.messageLabel.stringValue = @"正在重新扫描…";
+        [self startApplicationMonitoring];
+        [self startDiscoveringApplications];
+        return;
+    }
+    [self openSettings:nil];
+    self.settingsSearchField.stringValue = self.searchField.stringValue;
+    self.hiddenOnlyButton.state = NSControlStateValueOn;
+    [self updateSettingsSearch];
 }
 
 - (void)showAdjacentPage:(NSInteger)direction {
@@ -2409,21 +2768,42 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     }
 }
 
+- (void)finishPagingForInput {
+    if (!self.pageTransitionInProgress) return;
+    NSInteger pending = self.pendingPage;
+    [self cancelPageTransition];
+    if (pending >= 0 && pending != self.currentPage) [self showPage:pending];
+}
+
 - (void)moveSelectionInDirection:(LauncherMoveDirection)direction {
-    if (self.pageTransitionInProgress) return;
+    [self finishPagingForInput];
+    [self clearHover];
     NSInteger next = LauncherMovedSelection(self.selectedApplicationIndex, direction, self.columns,
         (NSInteger)self.filteredApplications.count, self.currentPage * self.itemsPerPage);
     [self selectApplicationAtIndex:next];
 }
 
 - (void)launchSelectedApplication {
-    if (self.launchInProgress || self.pageTransitionInProgress || self.pageApplications.count == 0) return;
-    NSInteger index = self.selectedApplicationIndex;
-    if (index < 0 || (NSUInteger)index >= self.filteredApplications.count) {
-        index = self.currentPage * self.itemsPerPage;
+    // A queued page has never been shown. Finish on the visible target instead.
+    if (self.pageTransitionInProgress) [self cancelPageTransition];
+    [self clearHover];
+    NSInteger localIndex = self.selectedApplicationIndex - self.currentPage * self.itemsPerPage;
+    if (localIndex < 0 || (NSUInteger)localIndex >= self.pageApplications.count) return;
+    [self activateApplicationAtIndexPath:[NSIndexPath indexPathForItem:localIndex inSection:0]];
+}
+
+- (void)activateApplicationAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.isDismissing || self.pageTransitionInProgress || self.reorderDragActive) return;
+    if (indexPath == nil || (NSUInteger)indexPath.item >= self.pageApplications.count) return;
+    LauncherApplication *application = self.pageApplications[indexPath.item];
+    if (self.launchInProgress) {
+        if (!self.slowLaunchURL || [self.slowLaunchURL isEqual:application.URL]) return;
+        [self stopWaitingForLaunch];
     }
-    [self selectApplicationAtIndex:index];
-    [self launchApplication:self.filteredApplications[index]];
+    [self selectApplicationAtIndex:self.currentPage * self.itemsPerPage + indexPath.item];
+    LauncherCollectionItem *item = (LauncherCollectionItem *)[self.collectionView itemAtIndexPath:indexPath];
+    [item.itemView showActivationFeedback];
+    [self launchApplication:application];
 }
 
 - (BOOL)canReorderApplications {
@@ -2444,8 +2824,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     (void)session;
     (void)screenPoint;
     self.reorderDragActive = YES;
-    [self.hoveredItemView setHovered:NO animated:NO];
-    self.hoveredItemView = nil;
+    [self clearHover];
     NSIndexPath *indexPath = indexPaths.anyObject;
     if (collectionView == self.collectionView && indexPath != nil && (NSUInteger)indexPath.item < self.pageApplications.count) {
         self.reorderDragKey = LauncherOrderKey(self.pageApplications[indexPath.item]);
@@ -2454,19 +2833,15 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 }
 
 - (void)clearDragHighlight {
-    // Reset both inputs so a dropped icon returns to its normal size immediately.
     self.selectedApplicationIndex = -1;
     self.collectionView.selectionIndexPaths = [NSSet set];
     for (NSCollectionViewItem *item in self.collectionView.visibleItems) {
         if (item.isSelected) item.selected = NO;
         if ([item.view isKindOfClass:LauncherItemView.class]) {
-            LauncherItemView *itemView = (LauncherItemView *)item.view;
-            itemView.keyboardSelected = NO;
-            [itemView setHovered:NO animated:NO];
+            [(LauncherItemView *)item.view resetFeedback];
         }
     }
-    [self.hoveredItemView setHovered:NO animated:NO];
-    self.hoveredItemView = nil;
+    [self clearHover];
 }
 
 - (void)collectionView:(NSCollectionView *)collectionView draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint dragOperation:(NSDragOperation)operation {
@@ -2506,7 +2881,9 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     NSInteger destination = LauncherDropIndex((NSInteger)from, dropGap, (NSInteger)self.filteredApplications.count);
     if (destination == NSNotFound) return NO;
     if (destination != (NSInteger)from) {
-        self.applicationOrder = LauncherOrderAfterMove(self.filteredApplications, (NSInteger)from, destination, self.applicationOrder);
+        NSArray *full = LauncherApplicationsInOrder(self.allApplications, self.applicationOrder);
+        NSArray *slots = LauncherOrderAfterMove(full, -1, -1, self.applicationOrder);
+        self.applicationOrder = LauncherOrderAfterMove(self.filteredApplications, (NSInteger)from, destination, slots);
         [self persistApplicationOrder];
         self.selectedApplicationIndex = (NSInteger)from;
         [self applyLauncherFilterPreservingSelection:YES];
@@ -2525,23 +2902,17 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 }
 
 - (void)activateClickedApplication:(NSClickGestureRecognizer *)recognizer {
-    if (self.reorderDragActive) return;
-    if (recognizer.view != self.collectionView) return;
-    if (self.launchInProgress || self.pageTransitionInProgress || self.isDismissing || !self.settingsBackdrop.hidden) return;
+    if (recognizer.view != self.collectionView || !self.settingsBackdrop.hidden) return;
     NSIndexPath *indexPath = [self.collectionView indexPathForItemAtPoint:[recognizer locationInView:self.collectionView]];
-    if (indexPath == nil || (NSUInteger)indexPath.item >= self.pageApplications.count) return;
-    LauncherApplication *application = self.pageApplications[indexPath.item];
-    NSInteger index = self.currentPage * self.itemsPerPage + indexPath.item;
-    [self selectApplicationAtIndex:index];
-    LauncherCollectionItem *item = (LauncherCollectionItem *)[self.collectionView itemAtIndexPath:indexPath];
-    [item.itemView animateClick];
-    [self launchApplication:application];
+    [self activateApplicationAtIndexPath:indexPath];
 }
 
 - (void)launchApplication:(LauncherApplication *)application {
     if (application.URL == nil || self.launchInProgress || self.isDismissing) return;
     self.launchInProgress = YES;
     NSUInteger request = ++self.launchFeedbackToken;
+    self.launchStatusLabel.hidden = YES;
+    [self scheduleLaunchFeedback:application request:request];
     NSWorkspaceOpenConfiguration *configuration = NSWorkspaceOpenConfiguration.configuration;
     configuration.activates = YES;
     __weak typeof(self) weakSelf = self;
@@ -2552,7 +2923,9 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
             dispatch_async(dispatch_get_main_queue(), ^{
                 AppDelegate *strongSelf = weakSelf;
                 if (strongSelf == nil || strongSelf.launchFeedbackToken != request) return;
+                strongSelf.slowLaunchURL = nil;
                 strongSelf.launchInProgress = NO;
+                strongSelf.launchStatusLabel.hidden = YES;
                 if (runningApplication != nil && error == nil) {
                     [strongSelf dismissLauncher];
                 } else {
@@ -2562,16 +2935,44 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         }];
 }
 
-- (void)showLaunchFailureForApplication:(LauncherApplication *)application {
-    self.launchFeedbackToken += 1;
-    NSUInteger feedbackToken = self.launchFeedbackToken;
-    self.messageLabel.stringValue = [NSString stringWithFormat:@"无法打开「%@」", application.name];
-    self.messageLabel.hidden = NO;
+- (void)stopWaitingForLaunch {
+    self.launchInProgress = NO;
+    self.slowLaunchURL = nil;
+    self.launchFeedbackToken++;
+    self.launchStatusLabel.hidden = YES;
+}
+
+- (void)expireLaunchRequest:(NSUInteger)request application:(LauncherApplication *)app {
+    if (!self.launchInProgress || self.launchFeedbackToken != request) return;
+    [self stopWaitingForLaunch];
+    [self showLaunchMessage:[NSString stringWithFormat:@"等待「%@」超时，应用可能仍在启动", app.name]];
+}
+
+- (void)scheduleLaunchFeedback:(LauncherApplication *)app request:(NSUInteger)request {
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        AppDelegate *strongSelf = weakSelf;
-        if (strongSelf == nil || strongSelf.launchFeedbackToken != feedbackToken) return;
-        [strongSelf applyLauncherFilterPreservingSelection:YES];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        AppDelegate *owner = weakSelf;
+        if (!owner.launchInProgress || owner.launchFeedbackToken != request) return;
+        owner.slowLaunchURL = app.URL;
+        owner.launchStatusLabel.stringValue = [NSString stringWithFormat:@"正在打开「%@」…  按 Esc 可停止等待", app.name];
+        owner.launchStatusLabel.hidden = NO;
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [weakSelf expireLaunchRequest:request application:app];
+    });
+}
+
+- (void)showLaunchFailureForApplication:(LauncherApplication *)application {
+    [self showLaunchMessage:[NSString stringWithFormat:@"无法打开「%@」，请检查应用是否仍可用", application.name]];
+}
+
+- (void)showLaunchMessage:(NSString *)message {
+    NSUInteger token = ++self.launchFeedbackToken;
+    self.launchStatusLabel.stringValue = message;
+    self.launchStatusLabel.hidden = NO;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (weakSelf.launchFeedbackToken == token) weakSelf.launchStatusLabel.hidden = YES;
     });
 }
 
@@ -2588,7 +2989,18 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     BOOL composingText = [responder isKindOfClass:NSTextView.class] && [(NSTextView *)responder hasMarkedText];
     if (composingText && !(event.modifierFlags & NSEventModifierFlagCommand)) return event;
     if (event.keyCode == LauncherKeyEscape) {
-        if (!self.settingsBackdrop.hidden) [self closeSettings:nil];
+        if (self.launchInProgress && self.settingsBackdrop.hidden) {
+            [self stopWaitingForLaunch];
+            return nil;
+        }
+        NSSearchField *field = self.settingsBackdrop.hidden ? self.searchField : self.settingsSearchField;
+        if (field.stringValue.length) {
+            field.stringValue = @"";
+            self.navigatingGrid = NO;
+            if (self.settingsBackdrop.hidden) [self applyLauncherFilter];
+            else [self updateSettingsSearch];
+            [self.window makeFirstResponder:field];
+        } else if (!self.settingsBackdrop.hidden) [self closeSettings:nil];
         else [self dismissLauncher];
         return nil;
     }
@@ -2599,6 +3011,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         return nil;
     }
     if (command && [characters isEqualToString:@"k"]) {
+        self.navigatingGrid = NO;
         [self.window makeFirstResponder:self.settingsBackdrop.hidden ? self.searchField : self.settingsSearchField];
         return nil;
     }
@@ -2606,13 +3019,24 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     NSEventModifierFlags navigationModifiers = event.modifierFlags
         & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
     if (navigationModifiers == 0) {
+        BOOL editing = !self.navigatingGrid && self.searchField.stringValue.length > 0
+            && responder == self.searchField.currentEditor;
+        if (editing && (event.keyCode == LauncherKeyLeftArrow || event.keyCode == LauncherKeyRightArrow)) return event;
+        if (event.keyCode == LauncherKeyDownArrow || event.keyCode == LauncherKeyUpArrow) {
+            self.navigatingGrid = YES;
+            if (editing && self.selectedApplicationIndex >= 0) {
+                [self finishPagingForInput];
+                [self clearHover];
+                return nil;
+            }
+        }
         switch (event.keyCode) {
             case LauncherKeyLeftArrow: [self moveSelectionInDirection:LauncherMoveLeft]; return nil;
             case LauncherKeyRightArrow: [self moveSelectionInDirection:LauncherMoveRight]; return nil;
             case LauncherKeyDownArrow: [self moveSelectionInDirection:LauncherMoveDown]; return nil;
             case LauncherKeyUpArrow: [self moveSelectionInDirection:LauncherMoveUp]; return nil;
             case LauncherKeyReturn:
-            case LauncherKeyKeypadEnter: [self launchSelectedApplication]; return nil;
+            case LauncherKeyKeypadEnter: if (!event.isARepeat) [self launchSelectedApplication]; return nil;
         }
     }
     if (event.keyCode == LauncherKeyPageUp) {
@@ -2668,16 +3092,34 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 
 - (NSEvent *)handleBackgroundMouseDown:(NSEvent *)event {
     if (event.window != self.window) return event;
-    if (self.isDismissing || self.pageTransitionInProgress) return nil;
+    if (self.isDismissing) return nil;
     if (!self.settingsBackdrop.hidden) return event;
 
     NSView *contentView = self.window.contentView;
     NSPoint point = [contentView convertPoint:event.locationInWindow fromView:nil];
     NSView *hitView = [contentView hitTest:point];
-    if ([self hitView:hitView belongsToView:self.searchPill]
+    if ([self hitView:hitView belongsToView:self.searchPill]) self.navigatingGrid = NO;
+    if ([self hitView:hitView belongsToView:self.emptyActionButton]
+        || [self hitView:hitView belongsToView:self.searchPill]
         || [self hitView:hitView belongsToView:self.settingsButton]
         || [self hitView:hitView belongsToView:self.pageDots]) {
         return event;
+    }
+    if (self.pageTransitionInProgress && self.outgoingCollectionView && [self hitView:hitView belongsToView:self.pageContainer]) {
+        // Both pages move. Resolve the tile under the pointer before snapping
+        // to either page, then commit on mouse-up only for a stationary click.
+        NSPoint location = [self.pageContainer convertPoint:event.locationInWindow fromView:nil];
+        for (LauncherPageCollectionView *page in @[self.collectionView, self.outgoingCollectionView]) {
+            CALayer *layer = page.layer.presentationLayer ?: page.layer;
+            NSPoint tilePoint = NSMakePoint(location.x - layer.transform.m41, NSHeight(self.pageContainer.bounds) - location.y);
+            NSIndexPath *path = [page indexPathForItemAtPoint:tilePoint];
+            if (path == nil || (NSUInteger)path.item >= page.applications.count) continue;
+            self.transitionClick = page.applications[path.item];
+            self.transitionClickPoint = event.locationInWindow;
+            break;
+        }
+        [self cancelPageTransition];
+        return nil;
     }
     for (NSCollectionViewItem *item in self.collectionView.visibleItems) {
         if ([self hitView:hitView belongsToView:item.view]) return event;
@@ -2696,8 +3138,22 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
         AppDelegate *owner = weakSelf;
         return owner == nil ? event : [owner handleScrollWheel:event];
     }];
-    self.clickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
+    self.clickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp) handler:^NSEvent *(NSEvent *event) {
         AppDelegate *owner = weakSelf;
+        if (event.type == NSEventTypeLeftMouseUp) {
+            LauncherApplication *target = owner.transitionClick;
+            owner.transitionClick = nil;
+            if (!target) return event;
+            NSPoint down = owner.transitionClickPoint;
+            NSUInteger index = [owner.filteredApplications indexOfObjectIdenticalTo:target];
+            if (event.window == owner.window && owner.settingsBackdrop.hidden && index != NSNotFound
+                && hypot(event.locationInWindow.x - down.x, event.locationInWindow.y - down.y) < 5.0) {
+                [owner selectApplicationAtIndex:(NSInteger)index];
+                [owner launchSelectedApplication];
+            }
+            return nil;
+        }
+        owner.transitionClick = nil;
         return owner == nil ? event : [owner handleBackgroundMouseDown:event];
     }];
     self.hoverMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^NSEvent *(NSEvent *event) {
@@ -2707,10 +3163,14 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     }];
 }
 
+- (void)clearHover {
+    [self.hoveredItemView setHovered:NO animated:NO];
+    self.hoveredItemView = nil;
+}
+
 - (void)updateHoverForMouseEvent:(NSEvent *)event {
-    if (self.reorderDragActive) {
-        [self.hoveredItemView setHovered:NO animated:NO];
-        self.hoveredItemView = nil;
+    if (self.reorderDragActive || self.pageTransitionInProgress) {
+        [self clearHover];
         return;
     }
     LauncherItemView *hoveredView = nil;
@@ -2734,32 +3194,50 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
     [hoveredView setHovered:YES animated:YES];
 }
 
+// Losing a key window can just mean a menu or a panel is open. Only an
+// application-level switch should remove the launcher from all Spaces.
+- (void)applicationDidResignActive:(NSNotification *)notification {
+    (void)notification;
+    if (self.window.isVisible) [self dismissLauncherAnimated:NO];
+}
+
 - (void)dismissLauncher {
+    [self dismissLauncherAnimated:YES];
+}
+
+- (void)dismissLauncherAnimated:(BOOL)animated {
     if (self.isDismissing) return;
-    self.launchInProgress = NO;
-    self.launchFeedbackToken += 1;
+    self.isDismissing = YES;
+    [self clearHover];
+    self.transitionClick = nil;
+    [self stopWaitingForLaunch];
     self.trackpadOffset = NSZeroPoint;
     self.trackpadPageTurned = NO;
     [self cancelPageTransition];
-    self.isDismissing = YES;
     [self cancelIconRequests];
     __weak typeof(self) weakSelf = self;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = 0.22;
-        context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
-        self.window.animator.alphaValue = 0.0;
-    } completionHandler:^{
+    void (^finish)(void) = ^{
         AppDelegate *strongSelf = weakSelf;
+        if (!strongSelf) return;
         [NSApp setPresentationOptions:NSApplicationPresentationDefault];
         [strongSelf.window orderOut:nil];
         strongSelf.window.alphaValue = 1.0;
-        strongSelf.isDismissing = NO;
         [NSApp hide:nil];
+        strongSelf.isDismissing = NO;
         if (strongSelf.reopenAfterDismissal) {
             strongSelf.reopenAfterDismissal = NO;
             [strongSelf activateFromGlobalHotKey];
         }
-    }];
+    };
+    if (!animated) {
+        finish();
+        return;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.22;
+        context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+        self.window.animator.alphaValue = 0.0;
+    } completionHandler:finish];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -2768,12 +3246,7 @@ static void LauncherApplicationFilesChanged(ConstFSEventStreamRef stream, void *
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     [self configureGlobalHotKey:0];
-    if (self.applicationEventStream != NULL) {
-        FSEventStreamStop(self.applicationEventStream);
-        FSEventStreamInvalidate(self.applicationEventStream);
-        FSEventStreamRelease(self.applicationEventStream);
-        self.applicationEventStream = NULL;
-    }
+    [self stopApplicationMonitoring];
     [[NSWorkspace.sharedWorkspace notificationCenter] removeObserver:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (self.keyMonitor != nil) [NSEvent removeMonitor:self.keyMonitor];

@@ -24,8 +24,22 @@ static LauncherApplication *Application(NSString *name) {
 
 @interface SearchFieldStub : NSObject
 @property (copy) NSString *stringValue;
+@property (strong) NSText *currentEditor;
+@property (getter=isHidden) BOOL hidden;
+@property (copy) NSString *title;
+@property NSInteger state;
 @end
 @implementation SearchFieldStub
+@end
+
+@interface LauncherKeyStub : NSObject
+@property unsigned short keyCode;
+@property NSEventModifierFlags modifierFlags;
+@property (copy) NSString *charactersIgnoringModifiers;
+@property (strong) NSWindow *window;
+@property (getter=isARepeat) BOOL repeat;
+@end
+@implementation LauncherKeyStub
 @end
 
 @interface FieldEditorStub : NSObject
@@ -46,12 +60,13 @@ static LauncherApplication *Application(NSString *name) {
 @end
 @implementation ClickFeedbackStub
 - (id)itemView { return self; }
-- (void)animateClick { self.animationCount += 1; }
+- (void)showActivationFeedback { self.animationCount += 1; }
 @end
 
 @interface ClickCollectionStub : CollectionSelectionStub
 @property (strong) ClickFeedbackStub *item;
 @property NSInteger clickedIndex;
+@property NSInteger feedbackIndex;
 @end
 @implementation ClickCollectionStub
 - (NSIndexPath *)indexPathForItemAtPoint:(NSPoint)point {
@@ -59,7 +74,7 @@ static LauncherApplication *Application(NSString *name) {
     return [NSIndexPath indexPathForItem:self.clickedIndex inSection:0];
 }
 - (id)itemAtIndexPath:(NSIndexPath *)indexPath {
-    (void)indexPath;
+    self.feedbackIndex = indexPath.item;
     return self.item;
 }
 @end
@@ -132,8 +147,15 @@ static LauncherApplication *Application(NSString *name) {
 @interface WindowVisibilityStub : NSObject
 @property (getter=isVisible) BOOL visible;
 @property CGFloat backingScaleFactor;
+@property CGFloat alphaValue;
+@property NSUInteger orderOutCount;
 @end
 @implementation WindowVisibilityStub
+- (void)orderOut:(id)sender {
+    (void)sender;
+    self.visible = NO;
+    self.orderOutCount++;
+}
 @end
 
 @interface CountedSearchApplication : LauncherApplication
@@ -295,7 +317,9 @@ static void CheckKeyboard(void) {
     launchCount = probe.launchCount;
     [probe moveSelectionInDirection:LauncherMoveRight];
     [probe launchSelectedApplication];
-    Check(probe.selectedApplicationIndex == 3 && probe.launchCount == launchCount, @"Navigation cannot launch an app during a page transition");
+    launchCount++;
+    Check(!probe.pageTransitionInProgress && probe.selectedApplicationIndex == 4 && probe.launchCount == launchCount,
+        @"An arrow interrupts paging, and Return activates the newly selected app");
     probe.pageTransitionInProgress = NO;
     probe.searchField.stringValue = @"no-results";
     [probe applyLauncherFilter];
@@ -305,6 +329,8 @@ static void CheckKeyboard(void) {
     probe.searchField.stringValue = @"";
     [probe applyLauncherFilter];
     [probe showPage:1];
+    [probe launchSelectedApplication];
+    Check(probe.launchCount == launchCount && probe.selectedApplicationIndex == -1, @"Return with no highlight never guesses the first app");
     [probe moveSelectionInDirection:LauncherMoveLeft];
     Check(probe.selectedApplicationIndex == 6, @"Initial selection starts on the visible page");
 }
@@ -341,6 +367,13 @@ static void CheckClickLaunch(void) {
     probe.launchInProgress = NO;
     [probe activateClickedApplication:click];
     Check(probe.lastLaunchedApplication == second && probe.launchCount == 2, @"A click opens the item displayed at the click position");
+
+    probe.filteredApplications = probe.pageApplications;
+    [probe moveSelectionInDirection:LauncherMoveLeft];
+    [probe launchSelectedApplication];
+    Check(probe.lastLaunchedApplication == first && probe.launchCount == 3
+        && collection.item.animationCount == 3 && collection.feedbackIndex == 0,
+        @"Return gives the same immediate feedback on the keyboard-selected tile as a click");
 }
 
 static void CheckScrolling(void) {
@@ -420,10 +453,10 @@ static void CheckApplicationOrder(void) {
     Check(byPath[0] == plain && [LauncherOrderKey(plain) hasPrefix:@"path:"], @"Apps without a bundle id are ordered by path");
 
     NSArray *moved = LauncherOrderAfterMove(named, 0, 2, @[@"id:com.example.hidden", @"id:com.example.alpha"]);
-    Check([moved isEqual:@[@"id:com.example.beta", @"id:com.example.gamma", @"id:com.example.alpha", @"id:com.example.hidden"]],
+    Check([moved isEqual:@[@"id:com.example.hidden", @"id:com.example.beta", @"id:com.example.gamma", @"id:com.example.alpha"]],
         @"Moving an icon keeps hidden apps in the saved order");
     NSArray *samePlace = LauncherOrderAfterMove(@[alpha, beta], 1, 1, @[@"id:com.example.hidden"]);
-    Check([samePlace isEqual:@[@"id:com.example.alpha", @"id:com.example.beta", @"id:com.example.hidden"]],
+    Check([samePlace isEqual:@[@"id:com.example.hidden", @"id:com.example.alpha", @"id:com.example.beta"]],
         @"Dropping an icon on itself keeps the current order");
     Check([LauncherOrderAfterMove(@[alpha, beta], -1, 0, nil) isEqual:@[@"id:com.example.alpha", @"id:com.example.beta"]],
         @"An invalid move keeps the displayed order");
@@ -484,6 +517,198 @@ static void CheckApplicationOrder(void) {
     Check(probe.selectedApplicationIndex == -1, @"Finishing a drag clears the selection");
 }
 
+static void CheckCopyReinstallation(void) {
+    LauncherApplication *a = Application(@"First");
+    LauncherApplication *b = Application(@"Second");
+    LauncherApplication *other = Application(@"Separate");
+    a.bundleIdentifier = b.bundleIdentifier = @"test.shared";
+    other.bundleIdentifier = @"test.other";
+    LauncherProbe *probe = Probe(@[]);
+    [probe finishApplicationDiscovery:@[a, b, other]];
+    [probe setApplication:a hidden:YES];
+    NSArray *savedOrder = @[LauncherOrderKey(a), LauncherOrderKey(other), LauncherOrderKey(b)];
+    probe.applicationOrder = savedOrder;
+    Check([probe isApplicationHidden:a] && ![probe isApplicationHidden:b], @"Only the requested copy starts hidden");
+    [probe finishApplicationDiscovery:@[a, other]];
+    Check([probe isApplicationHidden:a] && ![probe.hiddenApplicationBundleIdentifiers containsObject:a.bundleIdentifier],
+        @"Removing the visible copy must not turn a path-specific choice into a shared preference");
+    Check([probe.applicationOrder isEqual:savedOrder], @"Removing a copy keeps both positions in the saved order");
+    LauncherApplication *reinstalled = Application(@"Second");
+    reinstalled.bundleIdentifier = b.bundleIdentifier;
+    [probe finishApplicationDiscovery:@[a, reinstalled, other]];
+    Check([probe isApplicationHidden:a] && ![probe isApplicationHidden:reinstalled],
+        @"The visible copy stays visible after reinstalling at its old path");
+    Check([probe.applicationOrder isEqual:savedOrder], @"Reinstalling restores the independent order");
+    [probe finishApplicationDiscovery:@[other]];
+    [probe finishApplicationDiscovery:@[reinstalled, other]];
+    Check(![probe isApplicationHidden:reinstalled], @"Reinstalling only the visible copy does not hide it");
+    [probe finishApplicationDiscovery:@[a, reinstalled, other]];
+    Check([probe isApplicationHidden:a] && ![probe isApplicationHidden:reinstalled],
+        @"The originally hidden copy stays hidden if it returns later");
+    [probe setApplication:other hidden:YES];
+    LauncherApplication *moved = Application(@"Moved");
+    moved.bundleIdentifier = other.bundleIdentifier;
+    [probe finishApplicationDiscovery:@[a, reinstalled, moved]];
+    Check([probe isApplicationHidden:moved] && !moved.usesPathIdentity, @"A unique app can still move without losing preferences");
+}
+
+static void CheckCopyPreferencesAfterRestart(void) {
+    LauncherApplication *a = Application(@"Alpha"), *b = Application(@"Beta");
+    a.bundleIdentifier = b.bundleIdentifier = @"test.same";
+    LauncherProbe *original = Probe(@[]);
+    [original finishApplicationDiscovery:@[a,b]];
+    Check([original.pathScopedBundleIdentifiers containsObject:a.bundleIdentifier], @"Remember siblings before the first edit");
+    LauncherProbe *fresh = Probe(@[]);
+    fresh.pathScopedBundleIdentifiers = [original.pathScopedBundleIdentifiers mutableCopy];
+    [fresh finishApplicationDiscovery:@[a]];
+    [fresh setApplication:a hidden:YES];
+    [fresh finishApplicationDiscovery:@[a,b]];
+    Check([fresh isApplicationHidden:a] && ![fresh isApplicationHidden:b], @"Hiding the sole remaining copy after restart stays local");
+    LauncherProbe *upgrade = Probe(@[]);
+    [upgrade.hiddenApplicationPaths addObject:a.URL.path];
+    [upgrade finishApplicationDiscovery:@[a]];
+    [upgrade finishApplicationDiscovery:@[a,b]];
+    Check([upgrade isApplicationHidden:a] && ![upgrade isApplicationHidden:b], @"Upgrading with just one legacy hidden path keeps that scope");
+}
+
+static void CheckApplicationSwitch(void) {
+    LauncherProbe *probe = Probe(@[]);
+    WindowVisibilityStub *window = [WindowVisibilityStub new];
+    window.visible = YES;
+    probe.window = (id)window;
+    probe.launchInProgress = YES;
+    probe.pageTransitionInProgress = YES;
+    probe.pendingPage = 2;
+    NSUInteger token = probe.launchFeedbackToken;
+    NSNotification *deactivation = [NSNotification notificationWithName:NSApplicationDidResignActiveNotification object:nil];
+    [probe applicationDidResignActive:deactivation];
+    Check(!window.visible && window.orderOutCount == 1 && !probe.isDismissing, @"Switching away immediately removes the launcher");
+    Check(!probe.launchInProgress && probe.launchFeedbackToken != token, @"Late launch callbacks cannot hide the next session");
+    Check(!probe.pageTransitionInProgress && probe.pendingPage == -1 && window.alphaValue == 1,
+        @"Reopening starts with a clean page transition and visible window opacity");
+    [probe applicationDidResignActive:deactivation];
+    Check(window.orderOutCount == 1, @"A duplicate deactivation while hidden is inert");
+    window.visible = YES;
+    probe.isDismissing = YES;
+    [probe applicationDidResignActive:deactivation];
+    Check(window.orderOutCount == 1 && probe.isDismissing, @"Switching during an existing dismissal does not run its completion twice");
+    [probe showLauncher];
+    Check(probe.reopenAfterDismissal, @"An explicit reopen during dismissal is retained");
+}
+
+static void CheckPreferencesAndInput(void) {
+    LauncherApplication *a = Application(@"Alpha"), *b = Application(@"Beta");
+    LauncherApplication *c = Application(@"Charlie"), *d = Application(@"Delta");
+    NSArray *apps = @[a,b,c,d];
+    for (LauncherApplication *app in apps) app.bundleIdentifier = app.name;
+    LauncherProbe *p = Probe(apps);
+    [p setApplication:b hidden:YES];
+    [p applyLauncherFilter];
+    [p reorderApplicationWithKey:LauncherOrderKey(d) toDropGap:1];
+    [p setApplication:b hidden:NO];
+    [p applyLauncherFilter];
+    Check([p.filteredApplications isEqual:@[a,b,d,c]], @"Dragging around a hidden app retains its original slot even on the first drag");
+    LauncherApplication *copy = Application(@"Copy");
+    copy.bundleIdentifier = a.bundleIdentifier;
+    [p setApplication:a hidden:YES];
+    [p mergeDiscoveredApplications:@[a,b,c,copy,d] placeholderIcon:nil];
+    Check(![LauncherOrderKey(copy) isEqual:LauncherOrderKey(a)] && [p isApplicationHidden:a] && [p isApplicationHidden:copy],
+        @"Existing shared preferences expand to both copies");
+    [p setApplication:copy hidden:NO];
+    Check([p isApplicationHidden:a] && ![p isApplicationHidden:copy], @"Copies can be unhidden independently");
+    [p setApplication:a hidden:NO];
+    [p applyLauncherFilter];
+    [p reorderApplicationWithKey:LauncherOrderKey(copy) toDropGap:5];
+    Check(p.filteredApplications.firstObject == a && p.filteredApplications.lastObject == copy, @"Only the dragged copy moves");
+    [p setApplication:a hidden:YES];
+    [p setApplication:b hidden:YES];
+    p.settingsSearchField = (id)[SearchFieldStub new];
+    p.settingsSearchField.stringValue = @"alpha";
+    [p updateSettingsSearch];
+    [p showAllApplications:nil];
+    Check(![p isApplicationHidden:a] && [p isApplicationHidden:b], @"Restore is scoped to the filtered rows");
+    p.settingsSearchField.stringValue = @"beta";
+    [p updateSettingsSearch];
+    [p showAllApplications:nil];
+    Check(![p isApplicationHidden:a] && ![p isApplicationHidden:b], @"A second restore acts on its filter, never on the previous batch");
+    [p undoRestore:nil];
+    Check(![p isApplicationHidden:a] && [p isApplicationHidden:b], @"Undo only reverses the most recent batch");
+    [p setApplication:a hidden:YES];
+    [p updateSettingsSearch];
+    [p showAllApplications:nil];
+    [p undoRestore:nil];
+    Check([p isApplicationHidden:a] && [p isApplicationHidden:b], @"Undo restores the exact hidden set");
+    p.hiddenOnlyButton = (id)[SearchFieldStub new];
+    p.hiddenOnlyButton.state = NSControlStateValueOn;
+    p.settingsSearchField.stringValue = @"";
+    [p updateSettingsSearch];
+    Check([p.settingsApplications isEqual:@[a,b]], @"Hidden-only settings list excludes visible apps");
+
+    p.searchField.stringValue = @"a";
+    [p applyLauncherFilter];
+    [p selectApplicationAtIndex:0];
+    LauncherApplication *selected = p.filteredApplications.firstObject;
+    [p setApplication:selected hidden:YES];
+    [p applyLauncherFilterPreservingSelection:YES];
+    Check(p.selectedApplicationIndex == -1 && p.filteredApplications.count, @"Losing the selected search result never silently retargets Return");
+    [p setApplication:selected hidden:NO];
+    p.messageLabel = (id)[SearchFieldStub new];
+    p.emptyActionButton = (id)[SearchFieldStub new];
+    p.finishedLoading = YES;
+    p.searchField.stringValue = @"alpha";
+    [p applyLauncherFilter];
+    Check(!p.emptyActionButton.hidden && [p.messageLabel.stringValue containsString:@"已隐藏"], @"A hidden match offers a settings action");
+    p.searchField.stringValue = @"no match";
+    [p applyLauncherFilter];
+    Check(p.emptyActionButton.hidden && [p.messageLabel.stringValue containsString:@"拼音"], @"No matches offer search tips");
+    p.allApplications = @[];
+    p.scanFailed = YES;
+    [p applyLauncherFilter];
+    Check(!p.emptyActionButton.hidden && [p.emptyActionButton.title isEqual:@"重新扫描"], @"A failed scan offers retry");
+    p.allApplications = @[a,b];
+    p.searchField.stringValue = @"";
+    [p applyLauncherFilter];
+    Check([p.emptyActionButton.title isEqual:@"管理隐藏应用"], @"All-hidden state links to settings");
+    [p setApplication:a hidden:NO];
+    [p setApplication:b hidden:NO];
+    p.searchField.stringValue = @"a";
+    [p applyLauncherFilter];
+    p.settingsBackdrop = (id)[SettingsBackdropStub new];
+    p.settingsBackdrop.hidden = YES;
+    LauncherKeyStub *key = [LauncherKeyStub new];
+    key.keyCode = LauncherKeyRightArrow;
+    Check([p handleKeyDown:(id)key] == (id)key && p.selectedApplicationIndex == 0, @"Editing keeps left and right for the caret");
+    key.keyCode = LauncherKeyDownArrow;
+    [p handleKeyDown:(id)key];
+    key.keyCode = LauncherKeyRightArrow;
+    Check([p handleKeyDown:(id)key] == nil && p.selectedApplicationIndex == 1, @"Down transfers horizontal keys to the grid");
+    key.keyCode = LauncherKeyEscape;
+    [p handleKeyDown:(id)key];
+    Check(!p.searchField.stringValue.length && p.selectedApplicationIndex == -1, @"Escape clears the query and selection first");
+    p.launchStatusLabel = (id)[SearchFieldStub new];
+    p.launchStatusLabel.hidden = YES;
+    p.launchInProgress = YES;
+    [p scheduleLaunchFeedback:a request:p.launchFeedbackToken];
+    WaitUntil(^BOOL { return !p.launchStatusLabel.hidden; }, @"Slow opens show persistent feedback");
+    Check([p.launchStatusLabel.stringValue containsString:a.name], @"Feedback identifies the pending app");
+    NSUInteger token = p.launchFeedbackToken;
+    [p handleKeyDown:(id)key];
+    Check(!p.launchInProgress && p.launchStatusLabel.hidden && token != p.launchFeedbackToken, @"Esc stops waiting and invalidates late callbacks");
+    p.launchInProgress = YES;
+    [p expireLaunchRequest:token application:a];
+    Check(p.launchInProgress, @"An expired timer cannot interrupt a newer launch");
+    [p expireLaunchRequest:p.launchFeedbackToken application:b];
+    Check(!p.launchInProgress && [p.launchStatusLabel.stringValue containsString:@"超时"], @"Timeout unlocks the grid and explains the delay");
+    p.launchInProgress = YES;
+    p.slowLaunchURL = a.URL;
+    [p selectApplicationAtIndex:0];
+    [p launchSelectedApplication];
+    Check(!p.launchCount, @"Suppress duplicate requests for the opening app");
+    [p selectApplicationAtIndex:1];
+    [p launchSelectedApplication];
+    Check(p.lastLaunchedApplication == b, @"A different app can be opened while waiting for a slow launch");
+}
+
 static void CheckIconCache(void) {
     LauncherProbe *probe = Probe(@[]);
     NSImage *oldIcon = [[NSImage alloc] initWithSize:NSMakeSize(128, 128)];
@@ -525,13 +750,13 @@ static void CheckIconInvalidation(void) {
     [@"old-icon" writeToURL:iconURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSBundle *bundle = [NSBundle bundleWithURL:bundleURL];
     NSDictionary *bundleInfo = bundle.infoDictionary ?: @{};
-    NSDictionary *original = LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo);
-    Check([original isEqual:LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo)], @"Unchanged metadata produces a stable icon revision");
+    NSDictionary *original = LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo, @[]);
+    Check([original isEqual:LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo, @[])], @"Unchanged metadata produces a stable icon revision");
     [@"updated-icon-with-more-bytes" writeToURL:iconURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    NSDictionary *updated = LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo);
+    NSDictionary *updated = LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo, @[]);
     Check(![original isEqual:updated], @"Replacing the icon invalidates its cached revision");
     [@"new-asset-catalog" writeToURL:[resources URLByAppendingPathComponent:@"Assets.car"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    Check(![updated isEqual:LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo)], @"Changing an asset catalog invalidates cached icons");
+    Check(![updated isEqual:LauncherIconRevisionForInfo(bundle.bundleURL, bundleInfo, @[])], @"Changing an asset catalog invalidates cached icons");
     [fileManager removeItemAtURL:temporaryRoot error:nil];
 }
 
@@ -579,6 +804,24 @@ static void CheckIncrementalDiscovery(void) {
         @"Write a localized display name");
     Check([[LauncherReadApplication(named, nil) name] isEqual:@"中文名"], @"Display names come from localized InfoPlist.strings");
 
+    NSURL *modern = WriteApplication(root, @"Notes", @{@"CFBundleDevelopmentRegion": @"zh-Hans"});
+    NSURL *modernFolder = [modern URLByAppendingPathComponent:@"Contents/Resources/zh-Hans.lproj"];
+    [NSFileManager.defaultManager createDirectoryAtURL:modernFolder withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *strings = [modernFolder URLByAppendingPathComponent:@"InfoPlist.strings"];
+    [@{@"CFBundleDisplayName": @"备忘录"} writeToURL:strings atomically:YES];
+    LauncherApplication *notes = LauncherReadApplication(modern, nil);
+    Check([notes.name isEqual:@"备忘录"] && LauncherRankedApplications(@[notes], @"bwl").count == 1,
+        @"Hyphenated locale names retain their spelling and pinyin index");
+    Check(LauncherRankedApplications(@[notes], @"Notes").firstObject == notes,
+        @"A localized application remains searchable by its English file name");
+    [@{@"CFBundleDisplayName": @"新备忘录"} writeToURL:strings atomically:YES];
+    Check([LauncherReadApplication(modern, notes).name isEqual:@"新备忘录"], @"Localized resource changes invalidate cached names");
+    NSURL *bad = WriteApplication(root, @"Damaged", @{@"CFBundleName":@42, @"CFBundleDevelopmentRegion":@2,
+        @"CFBundleDisplayName":@[], @"CFBundleIdentifier":@1, @"LSBackgroundOnly":@{}});
+    LauncherApplication *damaged = LauncherReadApplication(bad,nil);
+    Check([damaged.name isEqual:@"Damaged"] && [LauncherOrderKey(damaged) hasPrefix:@"path:"], @"Invalid plist types use safe fallbacks");
+    Check(!LauncherReadApplication(WriteApplication(root, @"BadType", @{@"CFBundlePackageType":@2}),nil), @"Invalid package types are skipped");
+
     WriteApplication(root, @"Second", @{@"CFBundleVersion": @"2", @"CFBundleDisplayName": @"Second Updated"});
     [probe recordApplicationPaths:@[[second.path stringByAppendingPathComponent:@"Contents/Info.plist"], second.path]];
     Check(probe.pendingApplicationPaths.count == 1 && !probe.discoveryRefreshScheduled, @"Hidden updates coalesce without triggering filesystem reads");
@@ -608,6 +851,13 @@ static void CheckIncrementalDiscovery(void) {
     WaitUntil(^BOOL { return !probe.discoveryInProgress; }, @"Background-only metadata is re-evaluated");
     Check(probe.applicationsByPath[third.path] == nil && LauncherRankedApplications(probe.allApplications, @"third").count == 0,
         @"Background-only apps are removed from discovery and search");
+    NSURL *staged = WriteApplication(root, @".Staging", @{});
+    NSURL *nested = WriteApplication([root URLByAppendingPathComponent:@".Hidden"], @"Nested", @{});
+    [probe recordApplicationPaths:@[staged.path, nested.path]];
+    [probe refreshApplicationsIfNeeded];
+    WaitUntil(^BOOL { return !probe.discoveryInProgress; }, @"Hidden events finish");
+    Check(!probe.applicationsByPath[staged.path] && !probe.applicationsByPath[nested.path],
+        @"Incremental reads exclude hidden bundles and directories");
     NSString *inside = [first.path stringByAppendingPathComponent:@"Contents/Helpers/Nested.app/Contents/Info.plist"];
     Check([LauncherApplicationPath(inside, @[root]) isEqual:first.path], @"Nested helper changes resolve to the outer application");
     Check(LauncherApplicationPath([root.path stringByAppendingString:@"-outside/Other.app"], @[root]) == nil, @"Path matching respects directory boundaries");
@@ -641,13 +891,20 @@ static void CheckPageAndDisplayState(void) {
     Check([probe collectionView:(NSCollectionView *)oldPage numberOfItemsInSection:0] == 2
         && [probe collectionView:(NSCollectionView *)newPage numberOfItemsInSection:0] == 1,
         @"Outgoing and incoming pages have independent data sources");
+    [probe showPage:1];
+    [probe selectApplicationAtIndex:7];
+    probe.pendingPage = 2;
+    probe.pageTransitionInProgress = YES;
+    [probe launchSelectedApplication];
+    Check(probe.lastLaunchedApplication == applications[7] && probe.currentPage == 1,
+          @"Return cannot launch the first app of a still-queued page");
     [probe selectApplicationAtIndex:17];
     probe.searchField.stringValue = @"preserved search";
     SearchFieldStub *settingsSearch = [[SearchFieldStub alloc] init];
     settingsSearch.stringValue = @"preserved settings search";
     probe.settingsSearchField = (NSSearchField *)settingsSearch;
     [probe updateLayoutForFrame:NSMakeRect(0, 0, 1280, 720)];
-    Check(probe.selectedApplicationIndex == 17 && probe.currentPage == 0 && probe.itemsPerPage == 21,
+    Check(probe.selectedApplicationIndex == 17 && probe.currentPage == 0 && probe.itemsPerPage == 28,
         @"Changing screen geometry retains the selected app on its new page");
     PageReloadStub *page = [[PageReloadStub alloc] init];
     probe.collectionView = (id)page;
@@ -663,13 +920,23 @@ static void CheckPageAndDisplayState(void) {
         NSSize size = value.sizeValue;
         LauncherGridGeometry grid = LauncherGridForSize(size);
         CGFloat center = size.height / 2.0 + grid.centerYOffset;
-        Check(grid.size.width <= size.width && center - grid.size.height / 2.0 >= 70.0
-            && center + grid.size.height / 2.0 <= size.height - 160.0, @"Grid fits between the search field and page controls");
+        Check(grid.size.width <= size.width && center - grid.size.height / 2.0 >= LauncherGridFooterReserve
+            && center + grid.size.height / 2.0 <= size.height - LauncherGridSearchReserve, @"Grid fits between the search field and page controls");
     }
     LauncherGridGeometry laptop = LauncherGridForSize(NSMakeSize(1280, 800));
     LauncherGridGeometry desktop = LauncherGridForSize(NSMakeSize(1440, 900));
-    Check(laptop.compact && laptop.columns == 7 && laptop.rows == 3, @"A 1280-by-800-point display has 21 slots");
-    Check(!desktop.compact && desktop.columns == 6 && desktop.rows == 3, @"Larger screens preserve the standard grid");
+    Check(laptop.compact && laptop.columns == 7 && laptop.rows == 5, @"A 1280-by-800-point display has 35 slots");
+    Check(desktop.columns == 7 && desktop.rows == 5, @"A 1440x900 display uses the classic 7 by 5 grid");
+    BOOL stable = YES;
+    for (NSInteger w = 1024; w <= 1920; w += 8) {
+        NSInteger last = 0;
+        for (NSInteger h = 600; h <= 1300; h++) {
+            LauncherGridGeometry g = LauncherGridForSize(NSMakeSize(w, h));
+            if (g.columns * g.rows < last || g.size.height > h - LauncherGridSearchReserve - LauncherGridFooterReserve || g.size.width > w - 120) stable = NO;
+            last = g.columns * g.rows;
+        }
+    }
+    Check(stable, @"Grid capacity never drops as the available height increases");
 }
 
 static void CheckIconBatching(void) {
@@ -879,6 +1146,10 @@ int main(void) {
         CheckClickLaunch();
         CheckScrolling();
         CheckApplicationOrder();
+        CheckCopyReinstallation();
+        CheckCopyPreferencesAfterRestart();
+        CheckApplicationSwitch();
+        CheckPreferencesAndInput();
         CheckIconCache();
         CheckIconInvalidation();
         CheckIncrementalDiscovery();

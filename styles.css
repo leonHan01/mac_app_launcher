@@ -87,14 +87,37 @@ kbd { display: inline-flex; min-width: 17px; height: 18px; align-items: center; 
 
 .apps-region { position: relative; flex: 1; margin-top: 24px; }
 .apps-grid { display: grid; grid-template-columns: repeat(6, minmax(100px, 1fr)); gap: 22px 14px; align-content: start; }
-.app { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 7px 4px; border: 0; border-radius: 15px; background: transparent; color: #f4f8fc; outline: none; transition: transform .18s ease, background .18s ease; }
-.app:hover, .app:focus-visible { transform: translateY(-4px); background: rgba(255,255,255,.08); }.app:focus-visible { box-shadow: 0 0 0 2px rgba(131,204,255,.72); }
-.app-icon { position: relative; display: grid; width: 68px; height: 68px; place-items: center; overflow: hidden; border-radius: 17px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Emoji", sans-serif; font-size: 35px; box-shadow: 0 8px 17px rgba(0,0,0,.23), inset 0 1px 1px rgba(255,255,255,.35); transition: transform .18s ease; }
-.app:hover .app-icon, .app:focus-visible .app-icon { transform: scale(1.045); }
+.app { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 7px 6px 10px; border: 0; border-radius: 15px; background: transparent; color: #f4f8fc; }
+.app-icon { position: relative; display: grid; width: 68px; height: 68px; place-items: center; overflow: hidden; border-radius: 17px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Emoji", sans-serif; font-size: 35px; box-shadow: 0 8px 17px rgba(0,0,0,.23), inset 0 1px 1px rgba(255,255,255,.35); }
+@media (hover: hover) {
+  :where(.apps-grid:not(.using-keyboard)) .app:hover {
+    background: rgba(255,255,255,.07);
+    outline: 1px solid rgba(255,255,255,.26);
+    outline-offset: -1px;
+  }
+}
+.app[aria-current="true"], .app:focus-visible, .app:active {
+  background: #213f61;
+  outline: 2px solid #a4cfff;
+  outline-offset: -2px;
+}
+.app:active { background: #2b537f; }
+@media (prefers-reduced-motion: no-preference) {
+  .app-icon { transition: transform .12s ease-out; }
+  :where(.apps-grid:not(.using-keyboard)) .app:hover .app-icon,
+  .app[aria-current="true"] .app-icon { transform: scale(1.04); }
+  .app:active .app-icon { transform: scale(.95); transition-duration: .07s; }
+}
+@media (prefers-contrast: more) {
+  .app[aria-current="true"], .app:focus-visible { outline-width: 3px; outline-color: white; outline-offset: -3px; }
+}
+@media (forced-colors: active) {
+  .app[aria-current="true"], .app:focus-visible, .app:active { outline-color: Highlight; }
+}
 .app-icon-image { background: transparent; box-shadow: none; }
 .app-icon-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .app-name { display: block; width: 100%; margin-top: 8px; overflow: hidden; color: #edf4fa; font-size: 12px; font-weight: 500; letter-spacing: -.02em; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
-.app-dot { position: absolute; bottom: -2px; width: 4px; height: 4px; border-radius: 50%; background: #75d7ff; box-shadow: 0 0 6px #75d7ff; }
+.app-dot { position: absolute; bottom: 3px; width: 4px; height: 4px; border-radius: 50%; background: #75d7ff; box-shadow: 0 0 6px #75d7ff; }
 
 .icon-finder { background: linear-gradient(145deg, #5d6cff, #a260f0); }.icon-finder::after { position: absolute; content: ""; width: 20px; height: 25px; border: 3px solid white; border-radius: 4px; opacity: .95; }.icon-safari { background: radial-gradient(circle, #fafafa 0 18%, #47b5f3 19% 26%, #f6f9fb 27% 52%, #f0445d 53% 56%, #2a9ade 57%); }.icon-safari::after { content: "◇"; color: #c82744; font-size: 42px; transform: rotate(38deg); }.icon-notes { background: linear-gradient(#f4b83a 0 17%, #fffdf7 17%); color: #5e6675; }.icon-mail { background: linear-gradient(145deg, #70b5fc, #0873d1); }.icon-calendar { background: linear-gradient(#f25350 0 27%, #fff 27%); color: #171a21; font-size: 25px; font-weight: 700; }.icon-calculator { background: linear-gradient(145deg, #3c4e5b, #17232c); color: #f3f7f9; font-size: 30px; }.icon-music { background: linear-gradient(145deg, #ff5a76, #ff2483); }.icon-photos { background: conic-gradient(#fe5554, #fdba38, #a5d645, #38c8d2, #5d86ef, #a857e9, #fe5554); }.icon-messages { background: linear-gradient(145deg, #5fe268, #1da846); }.icon-terminal { background: linear-gradient(145deg, #283b3b, #0c171b); color: #7cff9e; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 27px; }.icon-figma { background: #25262d; }.icon-figma::after { content: ""; width: 24px; height: 31px; background: radial-gradient(circle at 50% 16%, #f24e1e 0 7px, transparent 7.5px), radial-gradient(circle at 50% 39%, #ff7262 0 7px, transparent 7.5px), radial-gradient(circle at 50% 61%, #a259ff 0 7px, transparent 7.5px), radial-gradient(circle at 50% 84%, #0acf83 0 7px, transparent 7.5px), radial-gradient(circle at 0 50%, #1abcfe 0 7px, transparent 7.5px); }.icon-slack { background: #fff; color: #5f267f; }.icon-vscode { background: linear-gradient(145deg, #3ec2f5, #0679ba); }.icon-notion { background: #f6f6f3; color: #171717; font-weight: 800; font-family: Georgia, serif; }.icon-arc { background: linear-gradient(145deg, #ffc2ee, #7057ee 62%, #171e56); }.icon-arc::after { content: "⌁"; color: white; font-size: 49px; transform: rotate(-12deg); }.icon-spotify { background: #1ed760; color: #071c0d; }.icon-discord { background: #5865f2; }.icon-settings { background: linear-gradient(145deg, #9eabb4, #57626b); }.icon-settings::after { content: "⚙"; color: #eef3f5; font-size: 39px; }.icon-clock { background: #1c2329; }.icon-clock::after { content: "◷"; font-size: 47px; color: #f4f4f1; }.icon-map { background: linear-gradient(115deg, #8ed17b 0 21%, #dff1ad 22% 37%, #70bfe7 38% 58%, #f3d87c 59% 74%, #7fc96f 75%); }.icon-map::after { content: "⌖"; color: #e43d48; font-size: 42px; }.icon-stocks { background: linear-gradient(145deg, #2c9a60, #075c3c); color: #e1fff0; }.icon-reminders { background: linear-gradient(145deg, #f9f9f7, #dbe5e8); }.icon-reminders::after { content: "☷"; color: #ff6f5f; }.icon-utility { background: linear-gradient(145deg, #4079ea, #1d3f8b); }.icon-utility::after { content: "⋯"; font-size: 45px; color: white; letter-spacing: -3px; transform: translateY(-7px); }
 

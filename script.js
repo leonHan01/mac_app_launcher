@@ -39,7 +39,6 @@ const filters = [...document.querySelectorAll(".filter")];
 const viewButton = document.querySelector("#viewButton");
 const launcher = document.querySelector(".launcher");
 let activeFilter = "all";
-let selectedIndex = -1;
 let toastTimeout;
 
 function escapeHTML(value = "") {
@@ -66,6 +65,13 @@ function matchingApps() {
   });
 }
 
+function selectApp(button) {
+  const previous = grid.querySelector('[aria-current="true"]');
+  if (previous === button) return;
+  previous?.removeAttribute("aria-current");
+  button?.setAttribute("aria-current", "true");
+}
+
 function renderApps() {
   if (isLoadingNativeApps) {
     grid.innerHTML = "";
@@ -77,8 +83,8 @@ function renderApps() {
   }
 
   const visible = matchingApps();
-  grid.innerHTML = visible.map((app, index) => `
-    <button class="app" type="button" data-name="${escapeHTML(app.name)}" data-path="${escapeHTML(app.path || "")}" data-index="${index}" aria-label="打开 ${escapeHTML(app.name)}">
+  grid.innerHTML = visible.map((app) => `
+    <button class="app" type="button" data-name="${escapeHTML(app.name)}" data-path="${escapeHTML(app.path || "")}" aria-label="打开 ${escapeHTML(app.name)}">
       <span class="app-icon ${app.iconURL ? "app-icon-image" : escapeHTML(app.className || "icon-utility")}">${app.iconURL ? `<img src="${escapeHTML(app.iconURL)}" alt="" />` : escapeHTML(app.icon)}</span>
       <span class="app-name">${escapeHTML(app.name)}</span>
       ${app.running ? '<span class="app-dot" aria-label="正在运行"></span>' : ""}
@@ -88,7 +94,7 @@ function renderApps() {
   if (!visible.length) setEmptyState("没有找到应用", "试试使用其他关键词搜索。");
   appCount.textContent = `${visible.length} 个应用`;
   footerStatus.textContent = visible.length === apps.length ? "应用程序已准备就绪" : `显示 ${visible.length} 个匹配结果`;
-  selectedIndex = visible.length ? Math.min(selectedIndex, visible.length - 1) : -1;
+  if (searchInput.value.trim()) selectApp(grid.firstElementChild);
 }
 
 function showToast(message) {
@@ -99,6 +105,8 @@ function showToast(message) {
 }
 
 function openApp(button) {
+  selectApp(button);
+  button.querySelector(".app-icon").animate([{ opacity: 0.68 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
   const appName = button.dataset.name;
   showToast(`正在打开「${appName}」`);
   const launcherHandler = window.webkit?.messageHandlers?.launchApp;
@@ -113,7 +121,6 @@ function openApp(button) {
 window.__setNativeApps = (nativeApps) => {
   apps = Array.isArray(nativeApps) ? nativeApps : [];
   isLoadingNativeApps = false;
-  selectedIndex = -1;
   renderApps();
 };
 
@@ -128,13 +135,22 @@ grid.addEventListener("click", (event) => {
   if (button) openApp(button);
 });
 
-searchInput.addEventListener("input", renderApps);
+grid.addEventListener("focusin", (event) => {
+  const button = event.target.closest(".app");
+  if (!button) return;
+  if (button.matches(":focus-visible")) grid.classList.add("using-keyboard");
+  selectApp(button);
+});
+grid.addEventListener("pointermove", () => grid.classList.remove("using-keyboard"));
+searchInput.addEventListener("input", () => {
+  grid.classList.add("using-keyboard");
+  renderApps();
+});
 
 filters.forEach((filter) => {
   filter.addEventListener("click", () => {
     activeFilter = filter.dataset.filter;
     filters.forEach((item) => item.classList.toggle("is-active", item === filter));
-    selectedIndex = -1;
     renderApps();
   });
 });
@@ -146,6 +162,7 @@ viewButton.addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   const isSearchShortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
   if (isSearchShortcut) {
     event.preventDefault();
@@ -159,19 +176,30 @@ document.addEventListener("keydown", (event) => {
     renderApps();
     return;
   }
-  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) && document.activeElement !== searchInput) {
-    const buttons = [...grid.querySelectorAll(".app")];
-    if (!buttons.length) return;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  const inSearch = document.activeElement === searchInput;
+  if (event.key === "Enter") {
+    const button = inSearch ? grid.querySelector('[aria-current="true"]') || grid.firstElementChild
+      : document.activeElement?.closest(".app");
+    if (!button) return;
     event.preventDefault();
+    if (!event.repeat) openApp(button);
+    return;
+  }
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+  if (inSearch && event.key !== "ArrowDown") return;
+  const buttons = [...grid.children];
+  if (!buttons.length) return;
+  event.preventDefault();
+  grid.classList.add("using-keyboard");
+  const current = buttons.indexOf(grid.querySelector('[aria-current="true"]'));
+  let next = Math.max(0, current);
+  if (!inSearch && current >= 0) {
     const columns = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
     const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
-    selectedIndex = selectedIndex === -1 ? 0 : (selectedIndex + delta + buttons.length) % buttons.length;
-    buttons[selectedIndex].focus();
+    next = ((current + delta) % buttons.length + buttons.length) % buttons.length;
   }
-  if (event.key === "Enter" && document.activeElement?.classList.contains("app")) {
-    event.preventDefault();
-    openApp(document.activeElement);
-  }
+  buttons[next].focus();
 });
 
 renderApps();
